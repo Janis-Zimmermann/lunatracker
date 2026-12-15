@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { TouchEvent } from 'react'
 import {
-  addDays, eachDayOfInterval, endOfMonth, format, getDay, isSameMonth,
-  parseISO, startOfMonth,
+  addDays, differenceInCalendarDays, format, parseISO,
 } from 'date-fns'
 import { de } from 'date-fns/locale'
 import {
-  CalendarDays, Check, ChevronLeft, ChevronRight, Plus, Shield, Trash2, X,
+  Check, ChevronLeft, Plus, Shield, Trash2,
 } from 'lucide-react'
 import {
   contraceptionTemplates, getActionButtonLabel, getActionPrompt, getDayInfo, getEventTypeForAction,
@@ -15,6 +15,7 @@ import type {
   ContraceptionEvent, ContraceptionEventType, ContraceptionMethod,
 } from '../lib/types'
 import type { ContraceptionAction, ContraceptionTemplate } from '../lib/contraceptionSchedule'
+import BottomSheet from './BottomSheet'
 
 type Props = {
   method: ContraceptionMethod | null
@@ -36,11 +37,12 @@ export default function ContraceptionPage({ method, events, busy, onSaveMethod, 
   const [wizardTemplate, setWizardTemplate] = useState<ContraceptionTemplate | null>(null)
   const [startDateDraft, setStartDateDraft] = useState(todayLocal())
   const [reminderDraft, setReminderDraft] = useState('20:00')
-  const [month, setMonth] = useState(() => startOfMonth(new Date()))
   const [selectedDate, setSelectedDate] = useState<string | null>(null)
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [pendingDelete, setPendingDelete] = useState<ContraceptionEvent | null>(null)
+  const [swipedEvent, setSwipedEvent] = useState<string | null>(null)
   const [settingsStartDate, setSettingsStartDate] = useState(method?.start_date ?? todayLocal())
   const [settingsReminder, setSettingsReminder] = useState(method?.reminder_time?.slice(0, 5) || '20:00')
+  const historyTouch = useRef<{ id: string; x: number } | null>(null)
 
   useEffect(() => {
     if (!method) return
@@ -59,14 +61,14 @@ export default function ContraceptionPage({ method, events, busy, onSaveMethod, 
   const eventByDate = useMemo(() => new Map([...relevantEvents].reverse().map((event) => [event.event_date, event])), [relevantEvents])
   const todayInfo = method ? getDayInfo(method, today) : null
   const todayEvent = eventByDate.get(today) ?? null
-  const days = useMemo(() => {
-    const first = startOfMonth(month)
-    const last = endOfMonth(month)
-    const offset = (getDay(first) + 6) % 7
-    const start = addDays(first, -offset)
-    const trailing = (7 - ((offset + last.getDate()) % 7)) % 7
-    return eachDayOfInterval({ start, end: addDays(last, trailing) })
-  }, [month])
+  const scheduleLength = method?.unit_days && method.units_per_cycle
+    ? method.unit_days * method.units_per_cycle + (method.break_days ?? 0)
+    : 28
+  const elapsedDays = method ? Math.max(0, differenceInCalendarDays(parseISO(today), parseISO(method.start_date))) : 0
+  const currentCycleStart = method
+    ? addDays(parseISO(method.start_date), Math.floor(elapsedDays / Math.max(1, scheduleLength)) * Math.max(1, scheduleLength))
+    : parseISO(today)
+  const cycleDays = useMemo(() => Array.from({ length: 28 }, (_, index) => addDays(currentCycleStart, index)), [currentCycleStart])
 
   function beginMethodChange() {
     setWizardTemplate(null)
@@ -87,16 +89,19 @@ export default function ContraceptionPage({ method, events, busy, onSaveMethod, 
     if (!method || !selectedDate) return
     const eventType = action === 'missed' ? 'missed' : getEventTypeForAction(action)
     onSaveEvent(selectedDate, eventType)
-    setSelectedDate(null)
   }
 
-  function confirmDelete(event: ContraceptionEvent) {
-    if (!window.confirm('Diesen Eintrag löschen?')) return
-    onDeleteEvent(event)
-    setSelectedDate(null)
+  function onHistoryTouchStart(event: TouchEvent<HTMLDivElement>, id: string) {
+    historyTouch.current = { id, x: event.touches[0].clientX }
   }
 
-  if (wizardOpen) {
+  function onHistoryTouchEnd(event: TouchEvent<HTMLDivElement>) {
+    if (!historyTouch.current) return
+    if (historyTouch.current.x - event.changedTouches[0].clientX > 45) setSwipedEvent(historyTouch.current.id)
+    historyTouch.current = null
+  }
+
+  if (wizardOpen && !method) {
     return (
       <section className="contraception-wizard">
         <div className="wizard-brand"><div className="brand-mark"><Shield size={22} /></div><strong>Verhütung</strong></div>
@@ -110,7 +115,7 @@ export default function ContraceptionPage({ method, events, busy, onSaveMethod, 
                   type="button"
                   key={template.method_type}
                   className={wizardTemplate?.method_type === template.method_type ? 'method-choice selected' : 'method-choice'}
-                  onClick={() => { setWizardTemplate(template); setWizardStep('details') }}
+                  onClick={() => setWizardTemplate(template)}
                 >
                   <span className="method-choice-icon"><Shield size={21} /></span>
                   <strong>{template.name}</strong>
@@ -120,6 +125,7 @@ export default function ContraceptionPage({ method, events, busy, onSaveMethod, 
                 </button>
               ))}
             </div>
+            <div className="wizard-footer"><button type="button" className="button button-primary full-width wizard-submit" disabled={!wizardTemplate} onClick={() => setWizardStep('details')}>Weiter</button></div>
           </>
         ) : (
           <div className="wizard-details">
@@ -133,9 +139,9 @@ export default function ContraceptionPage({ method, events, busy, onSaveMethod, 
             <label className="wizard-field">Erinnerung (optional)
               <input type="time" value={reminderDraft} onChange={(event) => setReminderDraft(event.target.value)} />
             </label>
-            <button type="button" className="button button-primary full-width wizard-submit" disabled={busy || !startDateDraft} onClick={submitMethod}>
+            <div className="wizard-footer"><button type="button" className="button button-primary full-width wizard-submit" disabled={busy || !startDateDraft} onClick={submitMethod}>
               {busy ? 'Speichert …' : 'Speichern'}
-            </button>
+            </button></div>
           </div>
         )}
       </section>
@@ -211,33 +217,26 @@ export default function ContraceptionPage({ method, events, busy, onSaveMethod, 
         )}
       </section>
 
-      <section className="panel schedule-calendar">
-        <div className="schedule-heading">
-          <div><h2>Kalender</h2><p>Tippe auf einen Tag für Details.</p></div>
-          <div className="month-controls">
-            <button type="button" className="icon-button" onClick={() => setMonth(addDays(month, -1))} aria-label="Vorheriger Monat"><ChevronLeft size={20} /></button>
-            <strong>{format(month, 'MMMM yyyy', { locale: de })}</strong>
-            <button type="button" className="icon-button" onClick={() => setMonth(addDays(month, 32))} aria-label="Nächster Monat"><ChevronRight size={20} /></button>
-          </div>
-        </div>
+      <section className="native-card schedule-calendar">
+        <div className="schedule-heading"><div><h2>Aktueller Zyklus</h2><p>Tippe auf einen Tag für Details.</p></div></div>
         <div className="calendar-grid weekdays">{['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map((day) => <span key={day}>{day}</span>)}</div>
-        <div className="calendar-grid schedule-days">
-          {days.map((day) => {
+        <div className="contraception-cycle-grid">
+          {cycleDays.map((day) => {
             const date = localDateString(day)
             const info = getDayInfo(activeMethod, date)
             const event = eventByDate.get(date)
-            const classes = ['calendar-day', 'schedule-day']
-            if (!isSameMonth(day, month)) classes.push('outside')
+            const classes = ['cycle-calendar-day']
             if (info.phase === 'break') classes.push('break-day')
             if (date === today) classes.push('today-outline')
             if (event?.event_type === 'missed') classes.push('event-missed')
-            if (event && event.event_type !== 'missed') classes.push('event-done')
+            else if (event) classes.push('event-done')
+            const unitLabel = info.phase === 'break' ? 'Pause' : info.unitNumber
+              ? activeMethod.method_type === 'patch' ? `P${info.unitNumber}` : `${info.unitNumber}`
+              : '·'
             return (
-              <button type="button" className={classes.join(' ')} key={date} onClick={() => setSelectedDate(date)} aria-label={`${format(day, 'd. MMMM yyyy', { locale: de })}${info.action ? `, ${getActionPrompt(activeMethod, info)}` : ''}`}>
-                <span>{format(day, 'd')}</span>
-                {event?.event_type === 'missed' && <i className="schedule-dot missed-dot" />}
-                {event && event.event_type !== 'missed' && <Check className="calendar-check" size={13} />}
-                {!event && info.action && <i className="schedule-dot action-dot" />}
+              <button type="button" className={classes.join(' ')} key={date} onClick={() => setSelectedDate(date)} aria-label={`${format(day, 'EEEE, d. MMMM', { locale: de })}${info.action ? `, ${getActionPrompt(activeMethod, info)}` : ''}`}>
+                <span>{format(day, 'd')}</span><small>{unitLabel}</small>
+                {event?.event_type === 'missed' ? <i className="cycle-calendar-dot missed" /> : event ? <Check className="calendar-check" size={12} /> : info.action ? <i className="cycle-calendar-dot action" /> : null}
               </button>
             )
           })}
@@ -255,9 +254,15 @@ export default function ContraceptionPage({ method, events, busy, onSaveMethod, 
         {history.length ? (
           <div className="schedule-history-list">
             {history.map((event) => (
-              <HistoryRow key={event.id} event={event} onDelete={() => {
-                if (window.confirm('Diesen Eintrag löschen?')) onDeleteEvent(event)
-              }} busy={busy} />
+              <div
+                key={event.id}
+                className={`event-swipe${swipedEvent === event.id ? ' revealed' : ''}`}
+                onTouchStart={(touchEvent) => onHistoryTouchStart(touchEvent, event.id)}
+                onTouchEnd={onHistoryTouchEnd}
+              >
+                <HistoryRow event={event} />
+                <button type="button" className="swipe-delete-button" onClick={() => setPendingDelete(event)} aria-label="Eintrag löschen"><Trash2 size={18} /></button>
+              </div>
             ))}
           </div>
         ) : <p className="history-empty">Noch keine Einträge.</p>}
@@ -265,8 +270,8 @@ export default function ContraceptionPage({ method, events, busy, onSaveMethod, 
 
       <section className="panel method-settings">
         <button type="button" className="method-change-button" onClick={beginMethodChange}><Plus size={19} /> Methode ändern</button>
-        <details open={settingsOpen} onToggle={(event) => setSettingsOpen(event.currentTarget.open)}>
-          <summary><CalendarDays size={18} /> Startdatum & Erinnerung</summary>
+        <details>
+          <summary>Startdatum & Erinnerung</summary>
           <form onSubmit={(event) => { event.preventDefault(); onUpdateMethod({ start_date: settingsStartDate, reminder_time: settingsReminder || null }) }}>
             <label className="wizard-field">Startdatum<input type="date" value={settingsStartDate} onChange={(event) => setSettingsStartDate(event.target.value)} required /></label>
             <label className="wizard-field">Erinnerungszeit<input type="time" value={settingsReminder} onChange={(event) => setSettingsReminder(event.target.value)} /></label>
@@ -275,62 +280,66 @@ export default function ContraceptionPage({ method, events, busy, onSaveMethod, 
         </details>
       </section>
 
-      <p className="app-disclaimer">Keine Verhütungsmethode und kein medizinisches Produkt.</p>
-
-      {wizardOpen && (
-        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setWizardOpen(false) }}>
-          <section className="method-change-modal">
-            <div className="modal-heading"><div><span className="eyebrow">METHODE ÄNDERN</span><h2>{wizardStep === 'choose' ? 'Welche Methode nutzt du?' : 'Wann hast du begonnen?'}</h2></div><button type="button" className="icon-button" onClick={() => setWizardOpen(false)} aria-label="Schliessen"><X size={20} /></button></div>
-            {wizardStep === 'choose' ? (
-              <div className="method-change-options">{contraceptionTemplates.map((template) => <button key={template.method_type} className={wizardTemplate?.method_type === template.method_type ? 'method-choice selected' : 'method-choice'} onClick={() => { setWizardTemplate(template); setWizardStep('details') }}><strong>{template.name}</strong></button>)}</div>
-            ) : (
-              <>
-                <button type="button" className="wizard-back" onClick={() => setWizardStep('choose')}><ChevronLeft size={17} /> Zur Auswahl</button>
-                <p className="wizard-selected-method">{wizardTemplate?.name}</p>
-                <label className="wizard-field">Startdatum<input type="date" value={startDateDraft} onChange={(event) => setStartDateDraft(event.target.value)} required /></label>
-                <label className="wizard-field">Erinnerung (optional)<input type="time" value={reminderDraft} onChange={(event) => setReminderDraft(event.target.value)} /></label>
-                <button type="button" className="button button-primary full-width wizard-submit" disabled={busy || !wizardTemplate} onClick={submitMethod}>{busy ? 'Speichert …' : 'Methode speichern'}</button>
-              </>
-            )}
-          </section>
-        </div>
-      )}
+      <BottomSheet title={wizardStep === 'choose' ? 'Methode ändern' : 'Wann hast du begonnen?'} eyebrow="VERHÜTUNG" open={wizardOpen && Boolean(method)} onClose={() => setWizardOpen(false)} className="method-change-sheet">
+        {wizardStep === 'choose' ? (
+          <>
+            <div className="method-change-options">{contraceptionTemplates.map((template) => (
+              <button type="button" key={template.method_type} className={wizardTemplate?.method_type === template.method_type ? 'method-choice selected' : 'method-choice'} onClick={() => setWizardTemplate(template)}>
+                <strong>{template.name}</strong>
+              </button>
+            ))}</div>
+            <button type="button" className="button button-primary full-width sheet-action" disabled={!wizardTemplate} onClick={() => setWizardStep('details')}>Weiter</button>
+          </>
+        ) : (
+          <>
+            <button type="button" className="wizard-back" onClick={() => setWizardStep('choose')}><ChevronLeft size={17} /> Zur Auswahl</button>
+            <p className="wizard-selected-method">{wizardTemplate?.name}</p>
+            <label className="wizard-field">Startdatum<input type="date" value={startDateDraft} onChange={(event) => setStartDateDraft(event.target.value)} required /></label>
+            <label className="wizard-field">Erinnerung (optional)<input type="time" value={reminderDraft} onChange={(event) => setReminderDraft(event.target.value)} /></label>
+            <button type="button" className="button button-primary full-width sheet-action" disabled={busy || !wizardTemplate} onClick={submitMethod}>{busy ? 'Speichert …' : 'Methode speichern'}</button>
+          </>
+        )}
+      </BottomSheet>
 
       {selectedDate && (
-        <div className="sheet-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedDate(null) }}>
-          <section className="day-sheet" role="dialog" aria-modal="true" aria-labelledby="day-sheet-title">
-            <div className="sheet-handle" />
-            <div className="sheet-heading"><div><span className="eyebrow">TAGESEINTRAG</span><h2 id="day-sheet-title">{format(parseISO(selectedDate), 'EEEE, d. MMMM', { locale: de })}</h2></div><button type="button" className="icon-button" onClick={() => setSelectedDate(null)} aria-label="Schliessen"><X size={19} /></button></div>
-            <p className="sheet-plan">{getDayHeading(selectedDate)}</p>
-            {eventByDate.has(selectedDate) ? (
-              <>
-                <div className={`sheet-event${eventByDate.get(selectedDate)?.event_type === 'missed' ? ' missed' : ''}`}>
-                  {eventByDate.get(selectedDate)?.event_type === 'missed' ? 'Als vergessen eingetragen' : `Erledigt${formatTime(eventByDate.get(selectedDate)?.occurred_at) ? ` um ${formatTime(eventByDate.get(selectedDate)?.occurred_at)}` : ''}`}
-                </div>
-                {(eventByDate.get(selectedDate)?.event_type === 'missed' || selectedDate < today) && <p className="neutral-guidance">{guidance}</p>}
-                <button type="button" className="button button-danger full-width sheet-action" onClick={() => {
-                  const event = eventByDate.get(selectedDate)
-                  if (event) confirmDelete(event)
-                }} disabled={busy}><Trash2 size={17} /> Eintrag löschen</button>
-              </>
-            ) : getDayInfo(activeMethod, selectedDate).action ? (
-              <div className="sheet-actions">
-                <button type="button" className="button button-primary full-width sheet-action" onClick={() => {
-                  const action = getDayInfo(activeMethod, selectedDate).action
-                  if (action) recordSelectedDay(action)
-                }} disabled={busy}><Check size={18} /> Als erledigt eintragen</button>
-                <button type="button" className="button button-secondary full-width sheet-action" onClick={() => recordSelectedDay('missed')} disabled={busy}>Als vergessen eintragen</button>
-                {selectedDate < today && <p className="neutral-guidance">{guidance}</p>}
+        <BottomSheet title={format(parseISO(selectedDate), 'EEEE, d. MMMM', { locale: de })} eyebrow="VERHÜTUNG" open onClose={() => setSelectedDate(null)} className="day-edit-sheet">
+          <p className="sheet-plan">{getDayHeading(selectedDate)}</p>
+          {eventByDate.has(selectedDate) ? (
+            <>
+              <div className={`sheet-event${eventByDate.get(selectedDate)?.event_type === 'missed' ? ' missed' : ''}`}>
+                {eventByDate.get(selectedDate)?.event_type === 'missed' ? 'Als vergessen eingetragen' : `Erledigt${formatTime(eventByDate.get(selectedDate)?.occurred_at) ? ` um ${formatTime(eventByDate.get(selectedDate)?.occurred_at)}` : ''}`}
               </div>
-            ) : <p className="sheet-no-action">An diesem Tag ist keine Aktion geplant.</p>}
-          </section>
-        </div>
+              {(eventByDate.get(selectedDate)?.event_type === 'missed' || selectedDate < today) && <p className="neutral-guidance">{guidance}</p>}
+              <button type="button" className="button button-danger full-width sheet-action" onClick={() => setPendingDelete(eventByDate.get(selectedDate) ?? null)} disabled={busy}><Trash2 size={17} /> Eintrag löschen</button>
+            </>
+          ) : getDayInfo(activeMethod, selectedDate).action ? (
+            <div className="sheet-actions">
+              <button type="button" className="button button-primary full-width sheet-action" onClick={() => {
+                const action = getDayInfo(activeMethod, selectedDate).action
+                if (action) recordSelectedDay(action)
+              }} disabled={busy}><Check size={18} /> Als erledigt eintragen</button>
+              <button type="button" className="button button-secondary full-width sheet-action" onClick={() => recordSelectedDay('missed')} disabled={busy}>Als vergessen eintragen</button>
+              {selectedDate < today && <p className="neutral-guidance">{guidance}</p>}
+            </div>
+          ) : <p className="sheet-no-action">An diesem Tag ist keine Aktion geplant.</p>}
+        </BottomSheet>
       )}
+      <BottomSheet title="Eintrag löschen?" open={Boolean(pendingDelete)} onClose={() => setPendingDelete(null)} className="confirm-sheet">
+        <p>Der Verhütungseintrag vom {pendingDelete ? format(parseISO(pendingDelete.event_date), 'd. MMMM', { locale: de }) : ''} wird entfernt.</p>
+        <div className="sheet-actions">
+          <button type="button" className="button button-danger full-width sheet-action" disabled={busy || !pendingDelete} onClick={() => {
+            if (pendingDelete) onDeleteEvent(pendingDelete)
+            setPendingDelete(null)
+            setSelectedDate(null)
+          }}>Eintrag löschen</button>
+          <button type="button" className="button button-secondary full-width sheet-action" onClick={() => setPendingDelete(null)}>Abbrechen</button>
+        </div>
+      </BottomSheet>
     </>
   )
 }
 
-function HistoryRow({ event, onDelete, busy }: { event: ContraceptionEvent; onDelete: () => void; busy: boolean }) {
+function HistoryRow({ event }: { event: ContraceptionEvent }) {
   const missed = event.event_type === 'missed'
   const label = event.notes || (event.event_type === 'taken' ? 'Pille genommen'
     : event.event_type === 'changed' ? 'Gewechselt'
@@ -340,7 +349,6 @@ function HistoryRow({ event, onDelete, busy }: { event: ContraceptionEvent; onDe
     <div className="schedule-event-row">
       <span className={missed ? 'schedule-event-icon missed' : 'schedule-event-icon'}>{missed ? '!' : <Check size={17} />}</span>
       <div className="schedule-event-copy"><strong>{label}</strong><small>{format(parseISO(event.event_date), 'EEE, d. MMM', { locale: de })}{formatTime(event.occurred_at) ? ` · ${formatTime(event.occurred_at)}` : ''}</small></div>
-      <button type="button" className="delete-event-button" onClick={onDelete} disabled={busy} aria-label={`${label} löschen`}><Trash2 size={17} /></button>
     </div>
   )
 }

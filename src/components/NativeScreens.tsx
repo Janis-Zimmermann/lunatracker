@@ -1,0 +1,401 @@
+import { useMemo, useRef, useState } from 'react'
+import type { Dispatch, FormEvent, ReactNode, SetStateAction, TouchEvent } from 'react'
+import {
+  Activity, CalendarDays, Check, ChevronLeft, ChevronRight, CircleHelp, Droplets,
+  Heart, LogOut, Plus, Shield, Sparkles, Trash2, UserRound,
+} from 'lucide-react'
+import {
+  addDays, differenceInCalendarDays, eachDayOfInterval, endOfMonth, format, getDay, isSameMonth,
+  parseISO, startOfMonth,
+} from 'date-fns'
+import { de } from 'date-fns/locale'
+import {
+  getActionPrompt, getDayInfo, getEventTypeForAction,
+} from '../lib/contraceptionSchedule'
+import { localDateString } from '../lib/cycleEngine'
+import type { CycleStats } from '../lib/cycleEngine'
+import type {
+  ContraceptionEvent, ContraceptionEventType, ContraceptionMethod, DailyLog, Period,
+} from '../lib/types'
+import type { LogDraft } from './NativeTypes'
+import BottomSheet from './BottomSheet'
+import PushReminderSettings from './PushReminderSettings'
+
+type CommonProps = {
+  today: string
+  periods: Period[]
+  stats: CycleStats
+  method: ContraceptionMethod | null
+  events: ContraceptionEvent[]
+  expectedBleed: { start: string; end: string } | null
+  fertileWindow: { start: string; end: string } | null
+}
+
+type TodayProps = Omit<CommonProps, 'expectedBleed' | 'fertileWindow'> & {
+  name: string
+  periodNow: Period | null
+  todayLog: DailyLog | null
+  busy: boolean
+  onPeriod: () => void
+  onOpenDay: (date: string) => void
+  onSaveEvent: (date: string, type: ContraceptionEventType) => void
+  onDeleteEvent: (event: ContraceptionEvent) => void
+  onNavigate: (tab: 'Kalender' | 'Verhütung') => void
+}
+
+export function TodayScreen({
+  today, periods, stats, method, events, name, periodNow, todayLog,
+  busy, onPeriod, onOpenDay, onSaveEvent, onDeleteEvent, onNavigate,
+}: TodayProps) {
+  const date = parseISO(today)
+  const methodInfo = method ? getDayInfo(method, today) : null
+  const event = method ? events.find((item) => item.method_id === method.id && item.event_date === today) ?? null : null
+  const daysUntil = stats.daysUntilNextPeriod
+  const cycleLength = Math.max(1, Math.round(stats.averageCycleLength ?? 28))
+  const cycleProgress = Math.min(1, Math.max(0, (stats.cycleDay ?? 0) / cycleLength))
+  const forecastDay = methodInfo?.phase === 'break'
+    ? `Pausenwoche Tag ${methodInfo.breakDay}/${method?.break_days ?? 0}`
+    : periodNow ? `Periode · Tag ${differenceInCalendarDays(parseISO(today), parseISO(periodNow.start_date)) + 1}`
+      : daysUntil === null ? 'Noch keine Prognose'
+        : daysUntil <= 0 ? 'Periode erwartet'
+          : `Periode in ${daysUntil} Tagen`
+  const taskOpen = Boolean(methodInfo?.action && !event)
+  const nextDays = Array.from({ length: 7 }, (_, index) => {
+    const day = addDays(date, index)
+    const dayString = localDateString(day)
+    const period = periods.some((item) => dayString >= item.start_date && dayString <= (item.end_date ?? today))
+    const predicted = stats.nextPeriodDate && stats.averagePeriodLength
+      ? dayString >= stats.nextPeriodDate && dayString <= localDateString(addDays(parseISO(stats.nextPeriodDate), Math.max(1, Math.round(stats.averagePeriodLength)) - 1))
+      : false
+    const pause = Boolean(method && getDayInfo(method, dayString).phase === 'break')
+    const action = Boolean(method && getDayInfo(method, dayString).action)
+    return { day, dayString, period, predicted, pause, action }
+  })
+
+  return (
+    <div className="native-screen today-screen">
+      <div className="screen-date">{format(date, 'EEEE, d. MMMM', { locale: de })}</div>
+      <section className="cycle-overview">
+        <div className="cycle-greeting">{name ? `Hallo, ${name}` : 'Dein Zyklus heute'}</div>
+        <div className={`cycle-ring${methodInfo?.phase === 'break' ? ' ring-break' : ''}`}>
+          <svg viewBox="0 0 180 180" aria-hidden="true">
+            <circle className="ring-track" cx="90" cy="90" r="77" />
+            <circle className="ring-progress" cx="90" cy="90" r="77" style={{ strokeDashoffset: `${484 - cycleProgress * 484}` }} />
+            <circle className="ring-today-dot" cx="90" cy="13" r="5" style={{ transform: `rotate(${cycleProgress * 360}deg)`, transformOrigin: '90px 90px' }} />
+          </svg>
+          <div className="ring-center">
+            <strong>{stats.cycleDay ? `Tag ${stats.cycleDay}` : '–'}</strong>
+            <span>{forecastDay}</span>
+          </div>
+        </div>
+        <button type="button" className="text-link cycle-detail-link" onClick={() => onNavigate('Kalender')}>
+          Ø {stats.averageCycleLength ? `${Math.round(stats.averageCycleLength)} Tage` : '–'} Zyklus <ChevronRight size={14} />
+        </button>
+      </section>
+
+      <section className={`today-task-card${event && event.event_type !== 'missed' ? ' task-done' : ''}${event?.event_type === 'missed' ? ' task-missed' : ''}`}>
+        <div className="task-card-heading">
+          <span className="task-card-dot" />
+          <span>{taskOpen ? 'Heute zu tun' : 'Heute'}</span>
+          {method && <button type="button" className="task-method-link" onClick={() => onNavigate('Verhütung')}>{method.name}</button>}
+        </div>
+        {event ? (
+          <div className="task-result">
+            {event.event_type === 'missed' ? <span className="missed-result-mark">!</span> : <Check size={19} />}
+            <div>
+              <strong>{event.event_type === 'missed' ? 'Als vergessen eingetragen' : `Erledigt${formatTime(event.occurred_at) ? ` um ${formatTime(event.occurred_at)}` : ''}`}</strong>
+              {event.event_type === 'missed' && <small>Packungsbeilage beachten oder Ärztin/Apotheke fragen.</small>}
+            </div>
+            <button type="button" className="text-link" onClick={() => onDeleteEvent(event)} disabled={busy}>Rückgängig</button>
+          </div>
+        ) : methodInfo?.action && method ? (
+          <>
+            <strong className="task-title">{getActionPrompt(method, methodInfo).replace(/^Heute\s+/, '')}</strong>
+            <div className="task-action-row">
+              <button type="button" className="button button-primary task-complete" disabled={busy} onClick={() => onSaveEvent(today, getEventTypeForAction(methodInfo.action!))}>
+                <Check size={18} /> Erledigt
+              </button>
+              <button type="button" className="text-link task-forgot" disabled={busy} onClick={() => onSaveEvent(today, 'missed')}>Vergessen</button>
+            </div>
+          </>
+        ) : (
+          <div className="no-task-copy">
+            <strong>{methodInfo?.phase === 'break' ? `Pausenwoche · Tag ${methodInfo.breakDay}/${method?.break_days ?? 0}` : method ? 'Heute nichts zu tun' : 'Keine Methode eingetragen'}</strong>
+            {methodInfo?.nextActionDate && <small>Nächste Aktion am {format(parseISO(methodInfo.nextActionDate), 'd. MMM', { locale: de })}</small>}
+          </div>
+        )}
+      </section>
+
+      <div className="quick-actions">
+        <button type="button" className="quick-action" onClick={onPeriod}>
+          <span className="quick-action-icon rose"><Droplets size={20} /></span>
+          <small>{periodNow ? 'Periode endet' : 'Periode startet'}</small>
+        </button>
+        <button type="button" className="quick-action" onClick={() => onOpenDay(today)}>
+          <span className="quick-action-icon lilac"><Heart size={20} /></span>
+          <small>{todayLog ? 'Eintrag ansehen' : "Wie geht's dir?"}</small>
+        </button>
+        <button type="button" className="quick-action" onClick={() => onNavigate('Kalender')}>
+          <span className="quick-action-icon peach"><CalendarDays size={20} /></span>
+          <small>Kalender</small>
+        </button>
+      </div>
+
+      <section className="week-preview">
+        <div className="week-preview-heading"><strong>Nächste 7 Tage</strong><button type="button" className="text-link" onClick={() => onNavigate('Kalender')}>Kalender <ChevronRight size={14} /></button></div>
+        <div className="week-strip">
+          {nextDays.map(({ day, dayString, period, predicted, pause, action }, index) => (
+            <button type="button" key={dayString} className={`week-day${index === 0 ? ' is-today' : ''}`} onClick={() => onOpenDay(dayString)} aria-label={format(day, 'EEEE, d. MMMM', { locale: de })}>
+              <span>{index === 0 ? 'Heute' : format(day, 'EEEEE', { locale: de })}</span>
+              <strong>{format(day, 'd')}</strong>
+              <i className={period || predicted || pause ? 'week-dot week-dot-rose' : action ? 'week-dot week-dot-action' : 'week-dot'} />
+            </button>
+          ))}
+        </div>
+      </section>
+    </div>
+  )
+}
+
+type CalendarProps = CommonProps & {
+  month: Date
+  setMonth: (month: Date) => void
+  logs: DailyLog[]
+  onSelectDate: (date: string) => void
+}
+
+export function CalendarScreen({
+  today, periods, stats, method, events, expectedBleed, fertileWindow, month, setMonth, logs, onSelectDate,
+}: CalendarProps) {
+  const touchStart = useRef<number | null>(null)
+  const calendarDays = useMemo(() => {
+    const first = startOfMonth(month)
+    const last = endOfMonth(month)
+    const offset = (getDay(first) + 6) % 7
+    const start = addDays(first, -offset)
+    const trailing = (7 - ((offset + last.getDate()) % 7)) % 7
+    return eachDayOfInterval({ start, end: addDays(last, trailing) })
+  }, [month])
+  const logDates = new Set(logs.map((log) => log.log_date))
+  const eventByDate = new Map(events.map((event) => [event.event_date, event]))
+  const predictedEnd = stats.nextPeriodDate && stats.averagePeriodLength
+    ? localDateString(addDays(parseISO(stats.nextPeriodDate), Math.max(1, Math.round(stats.averagePeriodLength)) - 1))
+    : stats.nextPeriodDate
+
+  function endSwipe(event: TouchEvent<HTMLElement>) {
+    if (touchStart.current === null) return
+    const delta = event.changedTouches[0].clientX - touchStart.current
+    touchStart.current = null
+    if (Math.abs(delta) > 60) setMonth(startOfMonth(addDays(month, delta > 0 ? -1 : 32)))
+  }
+
+  return (
+    <div className="native-screen calendar-screen">
+      <div className="calendar-month-row">
+        <div><div className="screen-date">Dein Zyklus im Überblick</div><h2>{format(month, 'MMMM yyyy', { locale: de })}</h2></div>
+        <div className="month-controls">
+          <button type="button" className="icon-button" onClick={() => setMonth(startOfMonth(addDays(month, -1)))} aria-label="Vorheriger Monat"><ChevronLeft size={20} /></button>
+          <button type="button" className="icon-button" onClick={() => setMonth(startOfMonth(addDays(month, 32)))} aria-label="Nächster Monat"><ChevronRight size={20} /></button>
+        </div>
+      </div>
+      <section className="native-card calendar-card" onTouchStart={(event) => { touchStart.current = event.touches[0].clientX }} onTouchEnd={endSwipe}>
+        <div className="calendar-grid weekdays">{['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map((day) => <span key={day}>{day}</span>)}</div>
+        <div className="calendar-grid native-calendar-grid">
+          {calendarDays.map((day) => {
+            const date = localDateString(day)
+            const period = periods.some((item) => date >= item.start_date && date <= (item.end_date ?? today))
+            const prediction = Boolean(stats.nextPeriodDate && predictedEnd && date >= stats.nextPeriodDate && date <= predictedEnd)
+            const pause = Boolean(expectedBleed && date >= expectedBleed.start && date <= expectedBleed.end)
+            const fertile = Boolean(fertileWindow && date >= fertileWindow.start && date <= fertileWindow.end)
+            const event = eventByDate.get(date)
+            const action = Boolean(method && getDayInfo(method, date).action)
+            const classes = ['calendar-day', 'native-calendar-day']
+            if (!isSameMonth(day, month)) classes.push('outside')
+            if (period) classes.push('period-day')
+            else if (prediction || pause) classes.push('predicted-day')
+            if (fertile && !period && !prediction && !pause) classes.push('fertile-day')
+            if (date === today) classes.push('today-outline')
+            if (event?.event_type === 'missed') classes.push('event-missed')
+            else if (event) classes.push('event-done')
+            return (
+              <button type="button" key={date} className={classes.join(' ')} onClick={() => onSelectDate(date)} aria-label={`${format(day, 'd. MMMM yyyy', { locale: de })}${period ? ', Periode' : ''}`}>
+                <span>{format(day, 'd')}</span>
+                {event?.event_type === 'missed' ? <i className="calendar-status missed" /> : event ? <Check className="calendar-check" size={13} /> : action ? <i className="calendar-status action" /> : logDates.has(date) ? <i className="calendar-status logged" /> : null}
+                {(prediction || pause) && !period && <i className="calendar-status forecast" />}
+              </button>
+            )
+          })}
+        </div>
+        <div className="calendar-legend">
+          <span><i className="legend-dot period-dot" />Periode</span>
+          <span><i className="legend-dot forecast-dot" />Erwartet</span>
+          <span><i className="legend-dot action-dot" />Aktion</span>
+          <span><Check size={13} className="legend-check" />Erledigt</span>
+          <span><i className="legend-dot missed-dot" />Vergessen</span>
+        </div>
+      </section>
+      <section className="native-card cycle-stats-card">
+        <div className="cycle-stat"><span><Activity size={17} />Ø Zykluslänge</span><strong>{stats.averageCycleLength ? `${Math.round(stats.averageCycleLength)} Tage` : '–'}</strong></div>
+        <div className="cycle-stat"><span><Droplets size={17} />Ø Periodenlänge</span><strong>{stats.averagePeriodLength ? `${Math.round(stats.averagePeriodLength)} Tage` : '–'}</strong></div>
+        <p><CircleHelp size={14} /> Prognosen sind Schätzungen.</p>
+      </section>
+    </div>
+  )
+}
+
+type MoreProps = {
+  name: string
+  email: string
+  averageCycleLength: number | null
+  averagePeriodLength: number | null
+  onProfile: () => void
+  onMethod: () => void
+  onInstall: () => void
+  onLogout: () => void
+  onDelete: () => void
+  userId: string
+}
+
+export function MoreScreen({
+  name, email, averageCycleLength, averagePeriodLength, onProfile, onMethod, onInstall, onLogout, onDelete, userId,
+}: MoreProps) {
+  return (
+    <div className="native-screen more-screen">
+      <section className="more-profile-card" role="button" tabIndex={0} onClick={onProfile} onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') onProfile()
+      }}>
+        <div className="more-avatar"><UserRound size={23} /></div>
+        <div><strong>{name || 'Dein Profil'}</strong><small>{email}</small></div>
+        <ChevronRight size={19} />
+      </section>
+      <SettingsGroup title="DEINE APP">
+        <SettingsRow icon={Shield} title="Verhütungsmethode" detail="Methode und Erinnerungszeit" onClick={onMethod} />
+        <div className="settings-row settings-row-static">
+          <span className="settings-row-icon"><Activity size={18} /></span>
+          <span className="settings-row-copy"><strong>Zykluseinstellungen</strong><small>Ø {averageCycleLength ? `${Math.round(averageCycleLength)} Tage` : 'Zyklus noch nicht erfasst'} · Periode {averagePeriodLength ? `${Math.round(averagePeriodLength)} Tage` : '–'}</small></span>
+        </div>
+        <SettingsRow icon={Sparkles} title="App installieren" detail="Zum Home-Bildschirm hinzufügen" onClick={onInstall} />
+      </SettingsGroup>
+      <SettingsGroup title="ERINNERUNGEN">
+        <div className="settings-row settings-row-push"><span className="settings-row-icon"><CalendarDays size={18} /></span><div className="settings-row-copy"><strong>Push-Erinnerungen</strong></div></div>
+        <div className="settings-push-content"><PushReminderSettings userId={userId} /></div>
+      </SettingsGroup>
+      <SettingsGroup title="KONTO">
+        <SettingsRow icon={LogOut} title="Abmelden" onClick={onLogout} />
+        <SettingsRow icon={Trash2} title="Konto & Daten löschen" danger onClick={onDelete} />
+      </SettingsGroup>
+      <p className="more-disclaimer"><Heart size={14} /> Keine Verhütungsmethode und kein medizinisches Produkt.</p>
+    </div>
+  )
+}
+
+function SettingsGroup({ title, children }: { title: string; children: ReactNode }) {
+  return <section className="settings-group"><h2>{title}</h2><div className="settings-group-card">{children}</div></section>
+}
+
+function SettingsRow({
+  icon: Icon, title, detail, danger = false, onClick,
+}: {
+  icon: typeof ChevronRight
+  title: string
+  detail?: string
+  danger?: boolean
+  onClick: () => void
+}) {
+  return (
+    <button type="button" className={`settings-row${danger ? ' danger' : ''}`} onClick={onClick}>
+      <span className="settings-row-icon"><Icon size={18} /></span>
+      <span className="settings-row-copy"><strong>{title}</strong>{detail && <small>{detail}</small>}</span>
+      <ChevronRight size={18} className="settings-chevron" />
+    </button>
+  )
+}
+
+type DaySheetProps = {
+  date: string
+  today: string
+  method: ContraceptionMethod | null
+  period: Period | null
+  log: DailyLog | null
+  event: ContraceptionEvent | null
+  draft: LogDraft
+  busy: boolean
+  onDraftChange: Dispatch<SetStateAction<LogDraft>>
+  onSaveLog: () => void
+  onStartPeriod: () => void
+  onEndPeriod: () => void
+  onSaveEvent: (date: string, type: ContraceptionEventType) => void
+  onDeleteEvent: (event: ContraceptionEvent) => void
+  onClose: () => void
+}
+
+export function CycleDaySheet({
+  date, today, method, period, log, event, draft, busy, onDraftChange, onSaveLog,
+  onStartPeriod, onEndPeriod, onSaveEvent, onDeleteEvent, onClose,
+}: DaySheetProps) {
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const info = method ? getDayInfo(method, date) : null
+  const planned = method && info?.action ? getActionPrompt(method, info) : 'An diesem Tag ist keine Verhütungsaktion geplant.'
+
+  function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    onSaveLog()
+  }
+
+  return (
+    <>
+      <BottomSheet title={format(parseISO(date), 'EEEE, d. MMMM', { locale: de })} eyebrow="TAG" open onClose={onClose} className="day-edit-sheet">
+        <section className="sheet-section">
+          <h3>Periode</h3>
+          {period ? (
+            <div className="period-sheet-status"><Droplets size={18} />{period.end_date ? 'Periode erfasst' : 'Periode läuft'}{!period.end_date && <button type="button" className="text-link" onClick={onEndPeriod} disabled={busy}>Periode endet</button>}</div>
+          ) : <button type="button" className="button button-secondary full-width sheet-action" onClick={onStartPeriod} disabled={busy}><Plus size={17} /> Periode startet</button>}
+        </section>
+        <form className="day-log-form" onSubmit={save}>
+          <h3>Wie geht's dir?</h3>
+          <fieldset><legend>Stärke</legend><div className="choice-row">{(['leicht', 'mittel', 'stark'] as const).map((flow) => <button type="button" key={flow} className={`choice${draft.flow === flow ? ' selected' : ''}`} onClick={() => onDraftChange((value) => ({ ...value, flow }))}>{flow}</button>)}</div></fieldset>
+          <fieldset><legend>Schmerzen <strong>{draft.pain_level}/10</strong></legend><input className="range-input" type="range" min="0" max="10" value={draft.pain_level} onChange={(e) => onDraftChange((value) => ({ ...value, pain_level: Number(e.target.value) }))} /></fieldset>
+          <label className="field-label">Stimmung<select value={draft.mood} onChange={(e) => onDraftChange((value) => ({ ...value, mood: e.target.value }))}><option value="">Auswählen</option>{['Gut', 'Ruhig', 'Energisch', 'Gereizt', 'Traurig', 'Müde'].map((mood) => <option key={mood}>{mood}</option>)}</select></label>
+          <fieldset><legend>Symptome</legend><div className="choice-row symptom-list">{['Krämpfe', 'Kopfschmerzen', 'Blähungen', 'Akne', 'Brustspannen', 'Übelkeit'].map((symptom) => {
+            const checked = draft.symptoms.includes(symptom)
+            return <button type="button" key={symptom} className={`choice${checked ? ' selected' : ''}`} onClick={() => onDraftChange((value) => ({ ...value, symptoms: checked ? value.symptoms.filter((item) => item !== symptom) : [...value.symptoms, symptom] }))}>{symptom}</button>
+          })}</div></fieldset>
+          <label className="field-label">Notiz<textarea rows={2} placeholder="Notiz hinzufügen" value={draft.note} onChange={(e) => onDraftChange((value) => ({ ...value, note: e.target.value }))} /></label>
+          <button type="submit" className="button button-primary full-width sheet-action" disabled={busy}>{busy ? 'Speichert …' : log ? 'Eintrag speichern' : 'Tageseintrag speichern'}</button>
+        </form>
+        <section className="sheet-section contraception-day-section">
+          <h3>Verhütung</h3>
+          <p className="sheet-plan">{planned}</p>
+          {!method ? <p className="sheet-hint">Noch keine Methode eingetragen.</p> : event ? (
+            <div className="sheet-event-row">
+              <span>{event.event_type === 'missed' ? 'Als vergessen eingetragen' : `Erledigt${formatTime(event.occurred_at) ? ` um ${formatTime(event.occurred_at)}` : ''}`}</span>
+              <button type="button" className="text-link danger-link" onClick={() => setConfirmDelete(true)} disabled={busy}>Löschen</button>
+            </div>
+          ) : info?.action ? (
+            <div className="sheet-actions">
+              <button type="button" className="button button-primary full-width sheet-action" onClick={() => onSaveEvent(date, getEventTypeForAction(info.action!))} disabled={busy}><Check size={18} /> Erledigt</button>
+              <button type="button" className="button button-secondary full-width sheet-action" onClick={() => onSaveEvent(date, 'missed')} disabled={busy}>Vergessen</button>
+              {date < today && <small className="neutral-guidance">Packungsbeilage beachten oder Ärztin/Apotheke fragen.</small>}
+            </div>
+          ) : <p className="sheet-hint">Keine Aktion geplant.</p>}
+        </section>
+      </BottomSheet>
+      <BottomSheet title="Eintrag löschen?" open={confirmDelete} onClose={() => setConfirmDelete(false)} className="confirm-sheet">
+        <p>Der Verhütungseintrag vom {format(parseISO(date), 'd. MMMM', { locale: de })} wird entfernt.</p>
+        <div className="sheet-actions">
+          <button type="button" className="button button-danger full-width sheet-action" disabled={busy || !event} onClick={() => {
+            if (event) onDeleteEvent(event)
+            setConfirmDelete(false)
+          }}>Eintrag löschen</button>
+          <button type="button" className="button button-secondary full-width sheet-action" onClick={() => setConfirmDelete(false)}>Abbrechen</button>
+        </div>
+      </BottomSheet>
+    </>
+  )
+}
+
+function formatTime(timestamp: string | null): string {
+  if (!timestamp) return ''
+  const parsed = parseISO(timestamp)
+  return Number.isNaN(parsed.getTime()) ? '' : format(parsed, 'HH:mm')
+}
