@@ -25,27 +25,41 @@ export type DailyLog = {
   created_at?: string
 }
 
+export type ContraceptionMethodType =
+  | 'pill_21_7'
+  | 'pill_continuous'
+  | 'patch'
+  | 'ring'
+  | 'injection'
+  | 'implant'
+  | 'hormonal_iud'
+  | 'copper_iud'
+  | 'none'
+
 export type ContraceptionMethod = {
   id: string
   user_id: string
+  method_type: ContraceptionMethodType
   name: string
-  unit_days: number | null
-  units: number | null
-  break_days: number | null
   start_date: string
+  unit_days: number | null
+  units_per_cycle: number | null
+  break_days: number | null
+  reminder_time: string | null
   is_hormonal: boolean
   is_active: boolean
-  created_at?: string
 }
+
+export type ContraceptionEventType = 'taken' | 'changed' | 'missed' | 'note'
 
 export type ContraceptionEvent = {
   id: string
   user_id: string
   method_id: string
   event_date: string
-  event_type: 'taken' | 'missed' | 'changed' | 'note'
-  note: string | null
-  created_at?: string
+  event_type: ContraceptionEventType
+  occurred_at: string | null
+  notes: string | null
 }
 
 export type Json = string | number | boolean | null | { [key: string]: Json | undefined } | Json[]

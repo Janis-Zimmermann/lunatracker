@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
   Activity, CalendarDays, ChevronLeft, ChevronRight, CircleHelp, Droplets, Heart,
-  LogOut, Plus, Settings, Shield, Sparkles, Trash2, UserRound, X,
+  LogOut, Settings, Shield, Sparkles, Trash2, UserRound, X,
 } from 'lucide-react'
 import {
   addDays, eachDayOfInterval, endOfMonth, format, getDay, isSameMonth,
@@ -11,10 +11,14 @@ import {
 import { de } from 'date-fns/locale'
 import { supabase } from './lib/supabase'
 import {
-  getCycleStats, getExpectedWithdrawalBleedDate, getFertileWindow, getMethodStatus,
-  localDateString, methodTemplates, todayLocal,
+  getCycleStats, getFertileWindow, localDateString, todayLocal,
 } from './lib/cycleEngine'
-import type { ContraceptionEvent, ContraceptionMethod, DailyLog, Period } from './lib/types'
+import {
+  getActionButtonLabel, getActionPrompt, getDayInfo, getEventTypeForAction, getNextBreakWindow,
+} from './lib/contraceptionSchedule'
+import type { ContraceptionEvent, ContraceptionEventType, ContraceptionMethod, DailyLog, Period } from './lib/types'
+import ContraceptionPage from './components/ContraceptionPage'
+import type { ContraceptionTemplate } from './lib/contraceptionSchedule'
 
 type Tab = 'Zyklus' | 'Verhütung' | 'Einstellungen'
 type User = { id: string; email?: string }
@@ -39,6 +43,7 @@ function App() {
   const [user, setUser] = useState<User | null>(null)
   const [authLoading, setAuthLoading] = useState(Boolean(supabase))
   const [loading, setLoading] = useState(false)
+  const [dataLoaded, setDataLoaded] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [tab, setTab] = useState<Tab>('Zyklus')
@@ -55,24 +60,28 @@ function App() {
   const [month, setMonth] = useState(() => startOfMonth(new Date()))
   const [logDraft, setLogDraft] = useState<LogDraft>(emptyLog)
   const [logDate, setLogDate] = useState(todayLocal())
-  const [methodDialog, setMethodDialog] = useState(false)
-  const [methodTemplate, setMethodTemplate] = useState(methodTemplates[0].name)
-  const [methodStartDate, setMethodStartDate] = useState(todayLocal())
   const [busy, setBusy] = useState(false)
 
   const today = todayLocal()
   const activeMethod = methods.find((method) => method.is_active) ?? null
   const stats = useMemo(() => getCycleStats(periods, today), [periods, today])
-  const methodStatus = activeMethod ? getMethodStatus(activeMethod, today) : null
-  const expectedBleedDate = activeMethod ? getExpectedWithdrawalBleedDate(activeMethod, today) : null
+  const expectedBleedWindow = activeMethod ? getNextBreakWindow(activeMethod, today) : null
   const fertileWindow = useMemo(
     () => activeMethod?.is_hormonal ? null : getFertileWindow(periods, stats),
     [activeMethod, periods, stats, today],
   )
   const currentPeriod = periods.find((period) => period.start_date <= today && (!period.end_date || period.end_date >= today))
-  const latestEvent = activeMethod
-    ? events.filter((event) => event.method_id === activeMethod.id).sort((a, b) => b.event_date.localeCompare(a.event_date))[0]
+  const todayMethodInfo = activeMethod ? getDayInfo(activeMethod, today) : null
+  const todayMethodEvent = activeMethod
+    ? events.find((event) => event.method_id === activeMethod.id && event.event_date === today) ?? null
     : null
+  const todayActionEventType = todayMethodInfo?.action
+    ? getEventTypeForAction(todayMethodInfo.action)
+    : null
+  const openContraceptionAction = Boolean(todayActionEventType && !todayMethodEvent)
+  const reminderText = activeMethod && todayMethodInfo?.action
+    ? getActionPrompt(activeMethod, todayMethodInfo)
+    : ''
 
   useEffect(() => {
     if (!supabase) {
@@ -103,19 +112,21 @@ function App() {
       setLogs([])
       setMethods([])
       setEvents([])
+      setDataLoaded(false)
       setProfileName('')
       setProfileDraft('')
       return
     }
     let active = true
     setLoading(true)
+    setDataLoaded(false)
     async function loadData() {
       if (!supabase) return
       const [periodResult, logResult, methodResult, eventResult, profileResult] = await Promise.all([
         supabase.from('periods').select('*').order('start_date', { ascending: false }),
         supabase.from('daily_logs').select('*').order('log_date', { ascending: false }),
-        supabase.from('contraception_methods').select('*').order('created_at', { ascending: false }),
-        supabase.from('contraception_events').select('*').order('event_date', { ascending: false }),
+        supabase.from('contraception_methods').select('*').order('start_date', { ascending: false }),
+        supabase.from('contraception_events').select('*').order('event_date', { ascending: false }).order('occurred_at', { ascending: false }),
         supabase.from('profiles').select('*').maybeSingle(),
       ])
       if (!active) return
@@ -129,12 +140,17 @@ function App() {
         const name = profileResult.data?.full_name ?? ''
         setProfileName(name)
         setProfileDraft(name)
+        setDataLoaded(true)
       }
       setLoading(false)
     }
     void loadData()
     return () => { active = false }
   }, [user])
+
+  useEffect(() => {
+    if (user && dataLoaded && !activeMethod) setTab('Verhütung')
+  }, [user, dataLoaded, activeMethod])
 
   useEffect(() => {
     const existing = logs.find((log) => log.log_date === logDate)
@@ -205,53 +221,121 @@ function App() {
     setBusy(false)
   }
 
-  async function chooseMethod(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (!supabase || !user) return
-    const template = methodTemplates.find((item) => item.name === methodTemplate)
-    if (!template) return
+  async function saveMethod(template: ContraceptionTemplate, startDate: string, reminderTime: string): Promise<boolean> {
+    if (!supabase || !user) return false
     setBusy(true)
     setError('')
-    const deactivate = await supabase.from('contraception_methods').update({ is_active: false }).eq('is_active', true)
-    if (deactivate.error) {
-      setError(`Aktive Methode konnte nicht aktualisiert werden: ${deactivate.error.message}`)
-      setBusy(false)
-      return
+    if (activeMethod) {
+      const deactivate = await supabase.from('contraception_methods')
+        .update({ is_active: false })
+        .eq('id', activeMethod.id)
+        .eq('user_id', user.id)
+      if (deactivate.error) {
+        setError(`Bisherige Methode konnte nicht deaktiviert werden: ${deactivate.error.message}`)
+        setBusy(false)
+        return false
+      }
     }
     const result = await supabase.from('contraception_methods').insert({
       user_id: user.id,
+      method_type: template.method_type,
       name: template.name,
-      unit_days: template.unitDays,
-      units: template.units,
-      break_days: template.breakDays,
-      start_date: methodStartDate,
-      is_hormonal: template.hormonal,
+      unit_days: template.unit_days,
+      units_per_cycle: template.units_per_cycle,
+      break_days: template.break_days,
+      start_date: startDate,
+      reminder_time: reminderTime || null,
+      is_hormonal: template.is_hormonal,
       is_active: true,
     }).select().single()
-    if (result.error) setError(`Methode konnte nicht gespeichert werden: ${result.error.message}`)
+    if (result.error) {
+      if (activeMethod) {
+        const restore = await supabase.from('contraception_methods')
+          .update({ is_active: true })
+          .eq('id', activeMethod.id)
+          .eq('user_id', user.id)
+        if (restore.error) setError(`Methode konnte nicht gespeichert werden (${result.error.message}); bisherige Methode konnte nicht wieder aktiviert werden (${restore.error.message}).`)
+        else setError(`Methode konnte nicht gespeichert werden: ${result.error.message}`)
+      } else setError(`Methode konnte nicht gespeichert werden: ${result.error.message}`)
+    }
     else {
       setMethods((previous) => [...previous.map((method) => ({ ...method, is_active: false })), result.data])
-      setMethodDialog(false)
+      setTab('Verhütung')
       setNotice(`${template.name} ist eingetragen.`)
+    }
+    setBusy(false)
+    return !result.error
+  }
+
+  async function saveContraceptionEvent(date: string, eventType: ContraceptionEventType) {
+    if (!supabase || !user || !activeMethod) return
+    setBusy(true)
+    setError('')
+    const existing = await supabase.from('contraception_events').select('*')
+      .eq('user_id', user.id)
+      .eq('method_id', activeMethod.id)
+      .eq('event_date', date)
+      .order('occurred_at', { ascending: false })
+      .limit(1)
+      .maybeSingle()
+    if (existing.error) {
+      setError(`Vorhandener Tageseintrag konnte nicht geprüft werden: ${existing.error.message}`)
+      setBusy(false)
+      return
+    }
+    const dayInfo = getDayInfo(activeMethod, date)
+    const values = {
+      event_type: eventType,
+      event_date: date,
+      occurred_at: new Date().toISOString(),
+      notes: eventType === 'changed' && dayInfo.action
+        ? getActionButtonLabel(activeMethod, dayInfo)
+        : null,
+    }
+    const existingEvent = existing.data
+    const result = existingEvent
+      ? await supabase.from('contraception_events').update(values).eq('id', existingEvent.id).eq('user_id', user.id).select().single()
+      : await supabase.from('contraception_events').insert({
+          user_id: user.id,
+          method_id: activeMethod.id,
+          ...values,
+        }).select().single()
+    if (result.error) setError(`Ereignis konnte nicht gespeichert werden: ${result.error.message}`)
+    else {
+      setEvents((previous) => existingEvent
+        ? previous.map((event) => event.id === existingEvent.id ? result.data : event)
+        : [result.data, ...previous])
+      setNotice(eventType === 'missed' ? 'Als vergessen eingetragen.' : 'Eintrag gespeichert.')
     }
     setBusy(false)
   }
 
-  async function logContraceptionEvent(eventType: ContraceptionEvent['event_type']) {
+  async function deleteContraceptionEvent(event: ContraceptionEvent) {
+    if (!supabase || !user) return
+    setBusy(true)
+    setError('')
+    const result = await supabase.from('contraception_events').delete().eq('id', event.id).eq('user_id', user.id)
+    if (result.error) setError(`Eintrag konnte nicht gelöscht werden: ${result.error.message}`)
+    else {
+      setEvents((previous) => previous.filter((item) => item.id !== event.id))
+      setNotice('Eintrag gelöscht.')
+    }
+    setBusy(false)
+  }
+
+  async function updateActiveMethod(updates: Pick<ContraceptionMethod, 'start_date' | 'reminder_time'>) {
     if (!supabase || !user || !activeMethod) return
     setBusy(true)
     setError('')
-    const result = await supabase.from('contraception_events').insert({
-      user_id: user.id,
-      method_id: activeMethod.id,
-      event_date: today,
-      event_type: eventType,
-      note: null,
-    }).select().single()
-    if (result.error) setError(`Ereignis konnte nicht gespeichert werden: ${result.error.message}`)
+    const result = await supabase.from('contraception_methods').update(updates)
+      .eq('id', activeMethod.id)
+      .eq('user_id', user.id)
+      .select()
+      .single()
+    if (result.error) setError(`Einstellungen konnten nicht gespeichert werden: ${result.error.message}`)
     else {
-      setEvents((previous) => [result.data, ...previous])
-      setNotice(eventType === 'missed' ? 'Eintrag gespeichert.' : 'Eintrag gespeichert.')
+      setMethods((previous) => previous.map((method) => method.id === activeMethod.id ? result.data : method))
+      setNotice('Einstellungen gespeichert.')
     }
     setBusy(false)
   }
@@ -334,6 +418,14 @@ function App() {
           {(profileName || user.email || 'Z').slice(0, 1).toUpperCase()}
         </button>
       </header>
+      {openContraceptionAction && activeMethod && todayActionEventType && (
+        <div className="reminder-banner">
+          <div><span className="reminder-pulse" /><strong>{reminderText}</strong></div>
+          <button type="button" onClick={() => saveContraceptionEvent(today, todayActionEventType)} disabled={busy}>
+            Erledigen
+          </button>
+        </div>
+      )}
       <main className="content">
         {error && <div className="alert alert-error" role="alert">{error}<button onClick={() => setError('')} aria-label="Meldung schliessen"><X size={16} /></button></div>}
         {notice && <div className="alert alert-notice" role="status">{notice}<button onClick={() => setNotice('')} aria-label="Meldung schliessen"><X size={16} /></button></div>}
@@ -345,7 +437,7 @@ function App() {
             periods={periods}
             stats={stats}
             currentPeriod={currentPeriod ?? null}
-            expectedBleedDate={expectedBleedDate}
+            expectedBleedWindow={expectedBleedWindow}
             fertileWindow={fertileWindow}
             logDate={logDate}
             hasLog={logs.some((log) => log.log_date === logDate)}
@@ -358,15 +450,15 @@ function App() {
           />
         )}
         {tab === 'Verhütung' && (
-          <ContraceptionPage
+          dataLoaded ? <ContraceptionPage
             method={activeMethod}
-            status={methodStatus}
             events={events}
-            latestEvent={latestEvent ?? null}
-            onChoose={() => setMethodDialog(true)}
-            onEvent={logContraceptionEvent}
+            onSaveMethod={saveMethod}
+            onSaveEvent={saveContraceptionEvent}
+            onDeleteEvent={deleteContraceptionEvent}
+            onUpdateMethod={updateActiveMethod}
             busy={busy}
-          />
+          /> : <div className="loading-line"><span />{loading ? 'Daten werden geladen …' : 'Verhütungsdaten konnten nicht geladen werden.'}</div>
         )}
         {tab === 'Einstellungen' && (
           <SettingsPage
@@ -385,21 +477,10 @@ function App() {
       <nav className="bottom-nav" aria-label="Hauptnavigation">
         {tabs.map(({ name, icon: Icon }) => (
           <button key={name} className={tab === name ? 'nav-button active' : 'nav-button'} onClick={() => setTab(name)} aria-current={tab === name ? 'page' : undefined}>
-            <Icon size={21} strokeWidth={tab === name ? 2.4 : 1.8} /><span>{name}</span>
+            <span className="nav-icon-wrap"><Icon size={21} strokeWidth={tab === name ? 2.4 : 1.8} />{name === 'Verhütung' && openContraceptionAction && <i className="nav-task-badge" />}</span><span>{name}</span>
           </button>
         ))}
       </nav>
-      {methodDialog && (
-        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setMethodDialog(false) }}>
-          <form className="modal-card" onSubmit={chooseMethod}>
-            <div className="modal-heading"><div><span className="eyebrow">VERHÜTUNG</span><h2>Methode eintragen</h2></div><button type="button" className="icon-button" onClick={() => setMethodDialog(false)} aria-label="Schliessen"><X size={19} /></button></div>
-            <label>Methode<select value={methodTemplate} onChange={(event) => setMethodTemplate(event.target.value)}>{methodTemplates.map((template) => <option key={template.name}>{template.name}</option>)}</select></label>
-            <label>Startdatum<input type="date" value={methodStartDate} onChange={(event) => setMethodStartDate(event.target.value)} required /></label>
-            <p className="small-note">Die Anzeige folgt dem eingetragenen Zeitplan. Sie enthält keine medizinische Empfehlung.</p>
-            <button className="button button-primary full-width" disabled={busy}>{busy ? 'Speichert …' : 'Methode speichern'}</button>
-          </form>
-        </div>
-      )}
     </div>
   )
 }
@@ -410,7 +491,7 @@ type CyclePageProps = {
   periods: Period[]
   stats: ReturnType<typeof getCycleStats>
   currentPeriod: Period | null
-  expectedBleedDate: string | null
+  expectedBleedWindow: { start: string; end: string } | null
   fertileWindow: { start: string; end: string } | null
   logDate: string
   hasLog: boolean
@@ -424,7 +505,7 @@ type CyclePageProps = {
 
 function CyclePage(props: CyclePageProps) {
   const {
-    month, setMonth, periods, stats, currentPeriod, expectedBleedDate, fertileWindow,
+    month, setMonth, periods, stats, currentPeriod, expectedBleedWindow, fertileWindow,
     logDate, hasLog, setLogDate, logDraft, setLogDraft, savePeriod, saveLog, busy,
   } = props
   const calendarDays = useMemo(() => {
@@ -466,7 +547,7 @@ function CyclePage(props: CyclePageProps) {
                 ? localDateString(addDays(parseISO(stats.nextPeriodDate), Math.max(1, Math.round(stats.averagePeriodLength)) - 1))
                 : stats.nextPeriodDate
               const predictedDay = Boolean(stats.nextPeriodDate && predictionEndDate && date >= stats.nextPeriodDate && date <= predictionEndDate)
-              const withdrawalDay = expectedBleedDate === date
+              const withdrawalDay = Boolean(expectedBleedWindow && date >= expectedBleedWindow.start && date <= expectedBleedWindow.end)
               const fertileDay = fertileWindow ? date >= fertileWindow.start && date <= fertileWindow.end : false
               const selected = date === logDate
               const classes = ['calendar-day']
@@ -497,7 +578,7 @@ function CyclePage(props: CyclePageProps) {
               {currentPeriod ? 'Periode beenden' : 'Periode starten'}
             </button>
           </section>
-          {expectedBleedDate && <section className="forecast-note"><Sparkles size={17} /><div><strong>Erwartete Abbruchblutung</strong><span>{format(parseISO(expectedBleedDate), 'd. MMMM', { locale: de })}</span></div></section>}
+          {expectedBleedWindow && <section className="forecast-note"><Sparkles size={17} /><div><strong>Erwartete Abbruchblutung</strong><span>{format(parseISO(expectedBleedWindow.start), 'd. MMM', { locale: de })}–{format(parseISO(expectedBleedWindow.end), 'd. MMM', { locale: de })}</span></div></section>}
         </div>
       </div>
       <section className="panel log-panel">
@@ -526,56 +607,6 @@ function CyclePage(props: CyclePageProps) {
 
 function StatCard({ icon: Icon, label, value, foot }: { icon: typeof Activity; label: string; value: string; foot: string }) {
   return <article className="stat-card"><div className="stat-top"><span>{label}</span><Icon size={18} /></div><strong>{value}</strong><small>{foot}</small></article>
-}
-
-function ContraceptionPage({
-  method, status, events, latestEvent, onChoose, onEvent, busy,
-}: {
-  method: ContraceptionMethod | null
-  status: ReturnType<typeof getMethodStatus> | null
-  events: ContraceptionEvent[]
-  latestEvent: ContraceptionEvent | null
-  onChoose: () => void
-  onEvent: (type: ContraceptionEvent['event_type']) => void
-  busy: boolean
-}) {
-  return (
-    <>
-      <section className="welcome">
-        <div><div className="eyebrow">ÜBERSICHT & VERLAUF</div><h1>Verhütung</h1><p>Dokumentiere deine Methode und deine Einträge.</p></div><div className="welcome-icon"><Shield size={23} /></div>
-      </section>
-      {method ? (
-        <>
-          <section className="panel method-card">
-            <div className="method-card-top"><div className="round-icon lilac"><Shield size={20} /></div><span className="active-badge">Aktiv</span></div>
-            <div className="eyebrow">AKTUELLE METHODE</div><h2>{method.name}</h2>
-            <p className="method-start">Seit {format(parseISO(method.start_date), 'd. MMMM yyyy', { locale: de })}</p>
-            <div className="status-box"><span>Heutiger Status</span><strong>{status?.label}</strong>
-              {status?.nextChangeDate && <small>{status.phase === 'break' ? 'Pausenende' : method.name === 'Pflaster' || method.name === 'Ring' ? 'Nächster Wechsel' : 'Nächster Tag'}: {format(parseISO(status.nextChangeDate), 'EEE d. MMM', { locale: de })}</small>}
-            </div>
-            <div className="button-row">
-              <button className="button button-primary" onClick={() => onEvent(method.name === 'Pflaster' || method.name === 'Ring' ? 'changed' : 'taken')} disabled={busy}>Genommen/Gewechselt</button>
-              <button className="button button-secondary" onClick={() => onEvent('missed')} disabled={busy}>Vergessen</button>
-            </div>
-            {latestEvent?.event_type === 'missed' && <p className="neutral-guidance">Packungsbeilage beachten oder Ärztin/Apotheke fragen.</p>}
-            <p className="small-note">Diese Anzeige ersetzt keine Packungsbeilage und gibt keine medizinische Empfehlung.</p>
-            <button className="link-button left" onClick={onChoose}><Plus size={16} /> Methode ändern</button>
-          </section>
-          <section className="panel history-panel">
-            <div className="panel-heading"><div><h2>Verlauf</h2><p>Deine dokumentierten Ereignisse.</p></div></div>
-            {events.filter((event) => event.method_id === method.id).length
-              ? <div className="event-list">{events.filter((event) => event.method_id === method.id).map((event) => <div className="event-row" key={event.id}><span className={event.event_type === 'missed' ? 'event-icon missed' : 'event-icon'}>{event.event_type === 'missed' ? <CircleHelp size={16} /> : <Activity size={16} />}</span><div><strong>{event.event_type === 'missed' ? 'Vergessen' : event.event_type === 'changed' ? 'Gewechselt' : 'Genommen'}</strong><small>{format(parseISO(event.event_date), 'EEEE, d. MMMM yyyy', { locale: de })}</small></div></div>)}</div>
-              : <div className="empty-note">Noch keine Einträge. Deine Einträge erscheinen hier.</div>}
-          </section>
-        </>
-      ) : (
-        <section className="panel empty-method">
-          <div className="round-icon lilac"><Shield size={22} /></div><h2>Noch keine Methode eingetragen</h2><p>Wähle eine Methode, um deinen Zeitplan und deine Notizen festzuhalten.</p><button className="button button-primary" onClick={onChoose}><Plus size={17} /> Methode wählen</button>
-        </section>
-      )}
-      <p className="app-disclaimer"><Heart size={14} /> Keine Verhütungsmethode und kein medizinisches Produkt.</p>
-    </>
-  )
 }
 
 function SettingsPage({
