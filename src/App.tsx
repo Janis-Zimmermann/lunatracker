@@ -18,6 +18,7 @@ import {
 } from './lib/contraceptionSchedule'
 import type { ContraceptionEvent, ContraceptionEventType, ContraceptionMethod, DailyLog, Period } from './lib/types'
 import ContraceptionPage from './components/ContraceptionPage'
+import PushReminderSettings from './components/PushReminderSettings'
 import type { ContraceptionTemplate } from './lib/contraceptionSchedule'
 
 type Tab = 'Zyklus' | 'Verhütung' | 'Einstellungen'
@@ -462,6 +463,7 @@ function App() {
         )}
         {tab === 'Einstellungen' && (
           <SettingsPage
+            userId={user.id}
             email={user.email ?? ''}
             profileDraft={profileDraft}
             setProfileDraft={setProfileDraft}
@@ -610,8 +612,9 @@ function StatCard({ icon: Icon, label, value, foot }: { icon: typeof Activity; l
 }
 
 function SettingsPage({
-  email, profileDraft, setProfileDraft, profileName, stats, onSave, onLogout, onDelete, busy,
+  userId, email, profileDraft, setProfileDraft, profileName, stats, onSave, onLogout, onDelete, busy,
 }: {
+  userId: string
   email: string
   profileDraft: string
   setProfileDraft: (name: string) => void
@@ -632,6 +635,8 @@ function SettingsPage({
           <div className="averages"><div><span>Zykluslänge</span><strong>{stats.averageCycleLength ? `${Math.round(stats.averageCycleLength)} Tage` : 'Noch keine Daten'}</strong></div><div><span>Periodenlänge</span><strong>{stats.averagePeriodLength ? `${Math.round(stats.averagePeriodLength)} Tage` : 'Noch keine Daten'}</strong></div></div>
         </section>
         <section className="panel settings-card"><div className="section-title"><Shield size={19} /><div><h2>Konto & Datenschutz</h2><p>Deine Daten sind mit deinem Konto verknüpft.</p></div></div>
+          <PushReminderSettings userId={userId} />
+          <div className="settings-divider" />
           <div className="account-row"><div className="avatar large">{(profileName || email || 'Z').slice(0, 1).toUpperCase()}</div><div><strong>{profileName || 'Dein ZyklusTracker'}</strong><small>{email}</small></div></div>
           <button className="settings-action" onClick={onLogout} disabled={busy}><LogOut size={17} /><span>Abmelden</span><ChevronRight size={17} /></button>
           <div className="settings-divider" />

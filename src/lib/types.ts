@@ -62,6 +62,15 @@ export type ContraceptionEvent = {
   notes: string | null
 }
 
+export type PushSubscription = {
+  id: string
+  user_id: string
+  endpoint: string
+  p256dh: string
+  auth: string
+  created_at: string
+}
+
 export type Json = string | number | boolean | null | { [key: string]: Json | undefined } | Json[]
 
 type Table<Row, Insert, Update> = {
@@ -79,6 +88,7 @@ export type Database = {
       daily_logs: Table<DailyLog, Omit<DailyLog, 'id'> & { id?: string }, Partial<DailyLog>>
       contraception_methods: Table<ContraceptionMethod, Omit<ContraceptionMethod, 'id'> & { id?: string }, Partial<ContraceptionMethod>>
       contraception_events: Table<ContraceptionEvent, Omit<ContraceptionEvent, 'id'> & { id?: string }, Partial<ContraceptionEvent>>
+      push_subscriptions: Table<PushSubscription, Omit<PushSubscription, 'id' | 'created_at'> & { id?: string; created_at?: string }, Partial<PushSubscription>>
     }
     Views: Record<string, never>
     Functions: { delete_my_account: { Args: Record<string, never>; Returns: undefined } }

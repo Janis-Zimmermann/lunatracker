@@ -359,6 +359,13 @@ fieldset legend strong { color: var(--rose); margin-left: 4px; }
 .sheet-no-action { color: var(--muted); font-size: 12px; }
 .sheet-backdrop .neutral-guidance { margin-bottom: 12px; }
 .method-settings summary svg, .method-change-button svg { color: #9e5364; }
+.push-settings { margin: 4px 0; }
+.push-settings .section-title { margin-bottom: 12px; }
+.push-enable-button { width: 100%; min-height: 48px; border: 1px solid #eadbdd; color: #80515d; background: #fcf4f5; font-size: 12px; }
+.push-enable-button.enabled { border-color: #d3e6d4; color: #4c8057; background: #edf7ed; }
+.push-install-hint, .push-message { display: flex; align-items: flex-start; gap: 8px; margin: 11px 0 0; color: #7c656b; font-size: 11px; line-height: 1.55; }
+.push-install-hint svg { flex: 0 0 auto; margin-top: 1px; color: #9e5364; }
+.push-message.success { color: #4c8057; }
 
 @media (max-width: 700px) {
   .reminder-banner { width: calc(100% - 20px); min-height: 50px; margin-top: 7px; padding-left: 12px; }
