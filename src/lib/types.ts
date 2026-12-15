@@ -3,6 +3,9 @@ export type Profile = {
   email: string | null
   full_name: string | null
   display_name?: string | null
+  onboarding_completed: boolean
+  role: 'owner' | 'partner'
+  avg_period_length: number
   created_at?: string
 }
 

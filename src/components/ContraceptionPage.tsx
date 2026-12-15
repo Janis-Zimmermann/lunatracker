@@ -154,6 +154,9 @@ export default function ContraceptionPage({ method, events, busy, onSaveMethod, 
   const activeInfo = todayInfo
   const todayActionText = getActionPrompt(activeMethod, activeInfo)
   const todayButtonText = activeInfo.action ? getActionButtonLabel(activeMethod, activeInfo) : ''
+  const countdownDays = activeInfo.nextActionDate
+    ? differenceInCalendarDays(parseISO(activeInfo.nextActionDate), parseISO(today))
+    : null
   const isPill = activeMethod.method_type === 'pill_21_7' || activeMethod.method_type === 'pill_continuous'
   const todayUnitText = activeInfo.unitNumber && activeInfo.unitsTotal
     ? `${isPill ? 'Pille' : activeMethod.name} ${activeInfo.unitNumber} von ${activeInfo.unitsTotal}`
@@ -202,6 +205,7 @@ export default function ContraceptionPage({ method, events, busy, onSaveMethod, 
           <>
             <h1>{todayActionText || statusForNoAction(activeMethod, activeInfo, today)}</h1>
             {todayUnitText && todayHasTask && <p className="today-unit">{todayUnitText}</p>}
+            {!todayHasTask && countdownDays !== null && countdownDays > 0 && <p className="today-next-action">Nächste Aktion in {countdownDays} {countdownDays === 1 ? 'Tag' : 'Tagen'}</p>}
             {!todayHasTask && activeInfo.phase === 'break' && activeInfo.nextActionDate && (
               <p className="today-next-action">Nächstes {nextMethodLabel(activeMethod)} am {capitalize(format(parseISO(activeInfo.nextActionDate), 'EEE d.MM.', { locale: de }))}</p>
             )}

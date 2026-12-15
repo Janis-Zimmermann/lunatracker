@@ -34,6 +34,36 @@ export const contraceptionTemplates: ContraceptionTemplate[] = [
   { method_type: 'none', name: 'Keine', unit_days: null, units_per_cycle: null, break_days: null, is_hormonal: false },
 ]
 
+export type CurrentCyclePosition =
+  | { phase: 'active'; unitNumber: number }
+  | { phase: 'break'; breakDay: number }
+
+export function getCycleStartDate(
+  methodType: 'pill_21_7' | 'patch' | 'ring',
+  position: CurrentCyclePosition,
+  anchorDate: string,
+): string {
+  let elapsedDays: number
+  if (methodType === 'pill_21_7') {
+    if (position.phase === 'active') {
+      if (position.unitNumber < 1 || position.unitNumber > 21) throw new RangeError('Pill number must be between 1 and 21.')
+      elapsedDays = position.unitNumber - 1
+    } else {
+      if (position.breakDay < 1 || position.breakDay > 7) throw new RangeError('Break day must be between 1 and 7.')
+      elapsedDays = 21 + position.breakDay - 1
+    }
+  } else if (position.phase === 'break') {
+    elapsedDays = 21
+  } else if (methodType === 'patch') {
+    if (position.unitNumber < 1 || position.unitNumber > 3) throw new RangeError('Patch number must be between 1 and 3.')
+    elapsedDays = (position.unitNumber - 1) * 7
+  } else {
+    if (position.unitNumber !== 1) throw new RangeError('Ring cycle has one active unit.')
+    elapsedDays = 0
+  }
+  return format(addDays(parseISO(anchorDate), -elapsedDays), 'yyyy-MM-dd')
+}
+
 export function getDayInfo(method: ContraceptionMethod, date: string): ContraceptionDayInfo {
   const { unit_days: unitDays, units_per_cycle: units, break_days: breakDays } = method
   const noSchedule: ContraceptionDayInfo = {

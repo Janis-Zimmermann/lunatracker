@@ -1,4 +1,4 @@
-import { addDays, differenceInCalendarDays, format, parseISO } from 'date-fns'
+import { addDays, differenceInCalendarDays, eachDayOfInterval, format, parseISO } from 'date-fns'
 import type { Period } from './types'
 
 export type CycleStats = {
@@ -17,7 +17,12 @@ export function todayLocal(): string {
   return localDateString(new Date())
 }
 
-export function getCycleStats(periods: Period[], today: string): CycleStats {
+export function getCalendarRange(from: string, to: string): string[] {
+  if (from > to) return []
+  return eachDayOfInterval({ start: parseISO(from), end: parseISO(to) }).map(localDateString)
+}
+
+export function getCycleStats(periods: Period[], today: string, averagePeriodLengthFallback?: number): CycleStats {
   const sorted = [...periods].sort((a, b) => a.start_date.localeCompare(b.start_date))
   const starts = sorted.map((period) => period.start_date)
   const cycleLengths = starts.slice(1).map((date, index) =>
@@ -28,7 +33,7 @@ export function getCycleStats(periods: Period[], today: string): CycleStats {
     : [])
     .filter((length) => length > 0)
   const averageCycleLength = mean(cycleLengths)
-  const averagePeriodLength = mean(periodLengths)
+  const averagePeriodLength = mean(periodLengths) ?? averagePeriodLengthFallback ?? null
   const lastStart = starts[starts.length - 1]
   const nextPeriodDate = lastStart && averageCycleLength
     ? format(addDays(parseISO(lastStart), Math.round(averageCycleLength)), 'yyyy-MM-dd')

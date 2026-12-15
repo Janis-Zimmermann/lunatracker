@@ -4,9 +4,9 @@ import {
   CalendarDays, Droplets, Ellipsis, Heart, House, LogOut,
   Settings, Shield, Smartphone, Trash2, UserRound, X,
 } from 'lucide-react'
-import { startOfMonth } from 'date-fns'
+import { addDays, addMonths, parseISO, startOfMonth } from 'date-fns'
 import { supabase } from './lib/supabase'
-import { getCycleStats, getFertileWindow, todayLocal } from './lib/cycleEngine'
+import { getCycleStats, getFertileWindow, localDateString, todayLocal } from './lib/cycleEngine'
 import { isPartnerInviteExpired } from './lib/partnerLinks'
 import {
   getActionButtonLabel, getDayInfo, getNextBreakWindow,
@@ -20,6 +20,8 @@ import BottomSheet from './components/BottomSheet'
 import ContraceptionPage from './components/ContraceptionPage'
 import { CalendarScreen, CycleDaySheet, MoreScreen, PartnerDaySheet, TodayScreen } from './components/NativeScreens'
 import PartnerSheet from './components/PartnerSheet'
+import Onboarding from './components/Onboarding'
+import type { OwnerOnboardingData } from './components/Onboarding'
 import type { LogDraft } from './components/NativeTypes'
 
 type Tab = 'Heute' | 'Kalender' | 'Verhütung' | 'Mehr'
@@ -36,8 +38,8 @@ const inviteStorageKey = 'zyklustracker.partnerInviteCode'
 
 const tabs: { name: Tab; icon: typeof CalendarDays }[] = [
   { name: 'Heute', icon: House },
-  { name: 'Kalender', icon: CalendarDays },
   { name: 'Verhütung', icon: Shield },
+  { name: 'Kalender', icon: CalendarDays },
   { name: 'Mehr', icon: Ellipsis },
 ]
 const emptyLog: LogDraft = { flow: '', pain_level: 0, mood: '', symptoms: [], note: '' }
@@ -59,6 +61,7 @@ function App() {
   const [partnerData, setPartnerData] = useState<PartnerData>({ periods: [], logs: [], methods: [], events: [] })
   const [partnerOwnerName, setPartnerOwnerName] = useState('')
   const [partnerLoading, setPartnerLoading] = useState(false)
+  const [partnerAveragePeriodLength, setPartnerAveragePeriodLength] = useState<number | undefined>()
   const [partnerView, setPartnerView] = useState(false)
   const [partnerViewChosen, setPartnerViewChosen] = useState(false)
   const [inviteCode, setInviteCode] = useState<string | null>(() => {
@@ -76,6 +79,11 @@ function App() {
   const [invitePreview, setInvitePreview] = useState<PartnerInvitePreview | null>(null)
   const [profileName, setProfileName] = useState('')
   const [profileDraft, setProfileDraft] = useState('')
+  const [onboardingCompleted, setOnboardingCompleted] = useState(false)
+  const [profileRole, setProfileRole] = useState<'owner' | 'partner'>('owner')
+  const [profileAveragePeriodLength, setProfileAveragePeriodLength] = useState(5)
+  const [profileCreatedAt, setProfileCreatedAt] = useState<string | null>(null)
+  const [partnerCreatedAt, setPartnerCreatedAt] = useState<string | null>(null)
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login')
   const [authEmail, setAuthEmail] = useState('')
   const [authPassword, setAuthPassword] = useState('')
@@ -101,7 +109,10 @@ function App() {
   const screenMethods = viewingPartner ? incomingLink?.share_contraception ? partnerData.methods : [] : methods
   const screenEvents = viewingPartner ? incomingLink?.share_contraception ? partnerData.events : [] : events
   const screenMethod = screenMethods.find((method) => method.is_active) ?? null
-  const stats = useMemo(() => getCycleStats(screenPeriods, today), [screenPeriods, today])
+  const stats = useMemo(
+    () => getCycleStats(screenPeriods, today, viewingPartner ? partnerAveragePeriodLength : profileAveragePeriodLength),
+    [screenPeriods, today, viewingPartner, profileAveragePeriodLength, partnerAveragePeriodLength],
+  )
   const expectedBleedWindow = screenMethod ? getNextBreakWindow(screenMethod, today) : null
   const fertileWindow = useMemo(
     () => screenMethod?.is_hormonal ? null : getFertileWindow(screenPeriods, stats),
@@ -126,7 +137,7 @@ function App() {
     : null
   const openTodayTask = Boolean(activeMethod && getDayInfo(activeMethod, today).action
     && !events.some((event) => event.method_id === activeMethod.id && event.event_date === today))
-  const onboarding = dataLoaded && !activeMethod && !incomingLink
+  const onboarding = dataLoaded && !onboardingCompleted
 
   const loadUserData = useCallback(async (showLoading: boolean) => {
     if (!user || !supabase) return
@@ -159,6 +170,10 @@ function App() {
       const name = profileResult.data?.display_name ?? profileResult.data?.full_name ?? ''
       setProfileName(name)
       setProfileDraft(name)
+      setOnboardingCompleted(profileResult.data?.onboarding_completed === true)
+      setProfileRole(profileResult.data?.role === 'partner' ? 'partner' : 'owner')
+      setProfileAveragePeriodLength(profileResult.data?.avg_period_length ?? 5)
+      setProfileCreatedAt(profileResult.data?.created_at ?? null)
       setDataLoaded(true)
     }
     setLoading(false)
@@ -181,7 +196,7 @@ function App() {
       link.share_contraception
         ? supabase.from('contraception_events').select('*').eq('user_id', link.owner_id).order('event_date', { ascending: false }).order('occurred_at', { ascending: false })
         : Promise.resolve({ data: [] as ContraceptionEvent[], error: null }),
-      supabase.from('profiles').select('display_name').eq('user_id', link.owner_id).maybeSingle(),
+      supabase.from('profiles').select('display_name, avg_period_length, created_at').eq('user_id', link.owner_id).maybeSingle(),
     ])
     if (generation !== partnerLoadGeneration.current) return
     const firstError = periodResult.error ?? logResult.error ?? methodResult.error ?? eventResult.error ?? profileResult.error
@@ -194,6 +209,8 @@ function App() {
         events: eventResult.data ?? [],
       })
       setPartnerOwnerName(profileResult.data?.display_name ?? '')
+      setPartnerAveragePeriodLength(profileResult.data?.avg_period_length ?? undefined)
+      setPartnerCreatedAt(profileResult.data?.created_at ?? null)
     }
     setPartnerLoading(false)
   }, [])
@@ -246,12 +263,18 @@ function App() {
       setIncomingLink(null)
       setPartnerData({ periods: [], logs: [], methods: [], events: [] })
       setPartnerOwnerName('')
+      setPartnerAveragePeriodLength(undefined)
+      setPartnerCreatedAt(null)
       setPartnerView(false)
       setPartnerViewChosen(false)
       setInvitePreview(null)
       setDataLoaded(false)
       setProfileName('')
       setProfileDraft('')
+      setOnboardingCompleted(false)
+      setProfileRole('owner')
+      setProfileAveragePeriodLength(5)
+      setProfileCreatedAt(null)
       return
     }
     void loadUserData(true)
@@ -286,10 +309,6 @@ function App() {
     })
     return () => { active = false }
   }, [user?.id, inviteCode, invitePreview, clearInviteCode])
-
-  useEffect(() => {
-    if (user && dataLoaded && !activeMethod && !incomingLink) setTab('Verhütung')
-  }, [user, dataLoaded, activeMethod, incomingLink])
 
   useEffect(() => {
     if (!user || !dataLoaded || !incomingLink || partnerViewChosen) return
@@ -390,10 +409,8 @@ function App() {
     setError('')
     const isInitialMethod = !activeMethod
     if (activeMethod) {
-      const deactivate = await supabase.from('contraception_methods')
-        .update({ is_active: false })
-        .eq('id', activeMethod.id)
-        .eq('user_id', user.id)
+      const deactivate = await supabase.from('contraception_methods').update({ is_active: false })
+        .eq('id', activeMethod.id).eq('user_id', user.id)
       if (deactivate.error) {
         setError(`Bisherige Methode konnte nicht deaktiviert werden: ${deactivate.error.message}`)
         setBusy(false)
@@ -414,10 +431,8 @@ function App() {
     }).select().eq('user_id', user.id).single()
     if (result.error) {
       if (activeMethod) {
-        const restore = await supabase.from('contraception_methods')
-          .update({ is_active: true })
-          .eq('id', activeMethod.id)
-          .eq('user_id', user.id)
+        const restore = await supabase.from('contraception_methods').update({ is_active: true })
+          .eq('id', activeMethod.id).eq('user_id', user.id)
         if (restore.error) setError(`Methode konnte nicht gespeichert werden (${result.error.message}); bisherige Methode konnte nicht wieder aktiviert werden (${restore.error.message}).`)
         else setError(`Methode konnte nicht gespeichert werden: ${result.error.message}`)
       } else setError(`Methode konnte nicht gespeichert werden: ${result.error.message}`)
@@ -428,6 +443,171 @@ function App() {
     }
     setBusy(false)
     return !result.error
+  }
+
+  async function completeOwnerOnboarding(data: OwnerOnboardingData): Promise<boolean> {
+    if (!supabase || !user) return false
+    setBusy(true)
+    setError('')
+    const sameMethod = activeMethod?.method_type === data.template.method_type
+      && activeMethod.start_date === data.startDate
+    let savedMethod = sameMethod ? activeMethod : null
+    if (!sameMethod) {
+      if (activeMethod) {
+        const deactivated = await supabase.from('contraception_methods').update({ is_active: false })
+          .eq('id', activeMethod.id).eq('user_id', user.id)
+        if (deactivated.error) {
+          setError(`Bisherige Methode konnte nicht deaktiviert werden: ${deactivated.error.message}`)
+          setBusy(false)
+          return false
+        }
+      }
+      const methodResult = await supabase.from('contraception_methods').insert({
+        user_id: user.id,
+        method_type: data.template.method_type,
+        name: data.template.name,
+        start_date: data.startDate,
+        unit_days: data.template.unit_days,
+        units_per_cycle: data.template.units_per_cycle,
+        break_days: data.template.break_days,
+        reminder_time: data.reminderTime || null,
+        is_hormonal: data.template.is_hormonal,
+        is_active: true,
+      }).select().eq('user_id', user.id).single()
+      if (methodResult.error) {
+        if (activeMethod) {
+          const restored = await supabase.from('contraception_methods').update({ is_active: true })
+            .eq('id', activeMethod.id).eq('user_id', user.id)
+          if (restored.error) setError(`Methode konnte nicht gespeichert werden (${methodResult.error.message}); bisherige Methode konnte nicht wieder aktiviert werden (${restored.error.message}).`)
+          else setError(`Verhütungsmethode konnte nicht gespeichert werden: ${methodResult.error.message}`)
+        } else setError(`Verhütungsmethode konnte nicht gespeichert werden: ${methodResult.error.message}`)
+        setBusy(false)
+        return false
+      }
+      savedMethod = methodResult.data
+      setMethods((previous) => [...previous.map((method) => ({ ...method, is_active: false })), methodResult.data])
+    } else if (activeMethod) {
+      const updated = await supabase.from('contraception_methods')
+        .update({ reminder_time: data.reminderTime || null })
+        .eq('id', activeMethod.id).eq('user_id', user.id).select().single()
+      if (updated.error) {
+        setError(`Erinnerungszeit konnte nicht gespeichert werden: ${updated.error.message}`)
+        setBusy(false)
+        return false
+      }
+      savedMethod = updated.data
+      setMethods((previous) => previous.map((method) => method.id === updated.data.id ? updated.data : method))
+    }
+
+    if (data.periodStart) {
+      const periodResult = await supabase.from('periods').select('id')
+        .eq('user_id', user.id).eq('start_date', data.periodStart).maybeSingle()
+      if (periodResult.error) {
+        setError(`Letzte Periode konnte nicht geprüft werden: ${periodResult.error.message}`)
+        setBusy(false)
+        return false
+      }
+      if (!periodResult.data) {
+        const endDate = localDateString(addDays(parseISO(data.periodStart), data.averagePeriodLength - 1))
+        const inserted = await supabase.from('periods').insert({
+          user_id: user.id, start_date: data.periodStart, end_date: endDate,
+        }).select().eq('user_id', user.id).single()
+        if (inserted.error) {
+          setError(`Letzte Periode konnte nicht gespeichert werden: ${inserted.error.message}`)
+          setBusy(false)
+          return false
+        }
+        setPeriods((previous) => [inserted.data, ...previous])
+      }
+    }
+
+    const profileResult = await supabase.from('profiles').upsert({
+      user_id: user.id,
+      email: user.email ?? null,
+      full_name: data.displayName,
+      display_name: data.displayName,
+      avg_period_length: data.averagePeriodLength,
+      role: 'owner',
+      onboarding_completed: true,
+    }).select().eq('user_id', user.id).single()
+    if (profileResult.error) {
+      setError(`Onboarding konnte nicht abgeschlossen werden: ${profileResult.error.message}`)
+      setBusy(false)
+      return false
+    }
+    setProfileName(data.displayName)
+    setProfileDraft(data.displayName)
+    setProfileAveragePeriodLength(data.averagePeriodLength)
+    setProfileRole('owner')
+    setProfileCreatedAt(profileResult.data.created_at ?? null)
+    setOnboardingCompleted(true)
+    setTab('Heute')
+    setNotice(`${savedMethod?.name ?? data.template.name} ist eingetragen.`)
+    setBusy(false)
+    return true
+  }
+
+  async function completePartnerOnboarding(displayName: string): Promise<boolean> {
+    if (!supabase || !user || !inviteCode) return false
+    setBusy(true)
+    setError('')
+    const profileDraftResult = await supabase.from('profiles').upsert({
+      user_id: user.id,
+      email: user.email ?? null,
+      full_name: displayName,
+      display_name: displayName,
+      role: 'partner',
+      onboarding_completed: false,
+    }).select().eq('user_id', user.id).single()
+    if (profileDraftResult.error) {
+      setError(`Profil konnte nicht gespeichert werden: ${profileDraftResult.error.message}`)
+      setBusy(false)
+      return false
+    }
+    let currentLink = incomingLink
+    if (!currentLink) {
+      const linkResult = await supabase.from('partner_links').select('*')
+        .eq('partner_id', user.id).eq('status', 'active').limit(1).maybeSingle()
+      if (linkResult.error) {
+        setError(`Partnerverbindung konnte nicht geprüft werden: ${linkResult.error.message}`)
+        setBusy(false)
+        return false
+      }
+      currentLink = linkResult.data
+    }
+    if (!currentLink) {
+      const accepted = await supabase.rpc('accept_partner_invite', { p_code: inviteCode })
+      if (accepted.error) {
+        setError('Einladung konnte nicht angenommen werden. Sie ist möglicherweise ungültig oder abgelaufen.')
+        setBusy(false)
+        return false
+      }
+    }
+    const completed = await supabase.from('profiles').upsert({
+      user_id: user.id,
+      email: user.email ?? null,
+      full_name: displayName,
+      display_name: displayName,
+      role: 'partner',
+      onboarding_completed: true,
+    }).select().eq('user_id', user.id).single()
+    if (completed.error) {
+      setError(`Einladung angenommen, Onboarding aber nicht abgeschlossen: ${completed.error.message}`)
+      setBusy(false)
+      return false
+    }
+    setProfileName(displayName)
+    setProfileDraft(displayName)
+    setProfileRole('partner')
+    setProfileCreatedAt(completed.data.created_at ?? null)
+    setOnboardingCompleted(true)
+    clearInviteCode()
+    setPartnerViewChosen(false)
+    setTab('Heute')
+    setNotice('Partnerverbindung hergestellt.')
+    await loadUserData(false)
+    setBusy(false)
+    return true
   }
 
   async function saveContraceptionEvent(date: string, eventType: ContraceptionEventType) {
@@ -504,20 +684,20 @@ function App() {
   }
 
   async function createPartnerInvite() {
-    if (!supabase || !user) return
+    if (!supabase || !user) return null
     setBusy(true)
     setError('')
     if (ownerLink?.status === 'active') {
       setNotice('Es besteht bereits eine aktive Freigabe.')
       setBusy(false)
-      return
+      return null
     }
     if (ownerLink?.status === 'pending') {
       const expired = isPartnerInviteExpired(ownerLink.created_at)
       if (!expired) {
         setNotice('Dein Einladungslink ist bereit.')
         setBusy(false)
-        return
+        return `${window.location.origin}/partner?code=${encodeURIComponent(ownerLink.invite_code)}`
       }
       const removed = await supabase.from('partner_links').delete()
         .eq('id', ownerLink.id)
@@ -526,7 +706,7 @@ function App() {
       if (removed.error || !removed.data?.length) {
         setError(`Abgelaufene Einladung konnte nicht ersetzt werden${removed.error ? `: ${removed.error.message}` : '.'}`)
         setBusy(false)
-        return
+        return null
       }
       setOwnerLink(null)
     }
@@ -537,6 +717,7 @@ function App() {
       setNotice('Einladungslink erstellt.')
     }
     setBusy(false)
+    return result.error ? null : `${window.location.origin}/partner?code=${encodeURIComponent(result.data.invite_code)}`
   }
 
   async function updatePartnerShare(field: 'share_cycle' | 'share_logs' | 'share_contraception', value: boolean) {
@@ -717,6 +898,18 @@ function App() {
       )}
       {refreshing && <div className="refresh-indicator"><span className="loader" />Aktualisiere …</div>}
       <main className={`native-content${onboarding ? ' onboarding-content' : ''}`}>
+        {onboarding ? (
+          <Onboarding
+            partner={Boolean(inviteCode) || profileRole === 'partner'}
+            inviteCode={inviteCode}
+            invitePreview={invitePreview}
+            busy={busy}
+            onCompleteOwner={completeOwnerOnboarding}
+            onCompletePartner={completePartnerOnboarding}
+            onCreateInvite={createPartnerInvite}
+            onFeedback={(message, isError) => isError ? setError(message) : setNotice(message)}
+          />
+        ) : <>
         {!dataLoaded && loading ? <LoadingSkeleton /> : null}
         {dataLoaded && incomingLink && (tab === 'Heute' || tab === 'Kalender') && (
           <div className="partner-view-switch" role="group" aria-label="Ansicht wechseln">
@@ -759,6 +952,13 @@ function App() {
             fertileWindow={fertileWindow}
             month={month}
             setMonth={setMonth}
+            rangeFrom={(() => {
+              const registered = (viewingPartner ? partnerCreatedAt : profileCreatedAt)?.slice(0, 10) ?? today
+              const firstPeriod = screenPeriods.reduce<string | null>((earliest, period) =>
+                !earliest || period.start_date < earliest ? period.start_date : earliest, null)
+              return firstPeriod && firstPeriod < registered ? firstPeriod : registered
+            })()}
+            rangeTo={localDateString(addMonths(parseISO(today), 2))}
             logs={screenLogs}
             onSelectDate={viewingPartner ? setPartnerSelectedDate : setSelectedDate}
             readOnly={viewingPartner}
@@ -799,6 +999,7 @@ function App() {
           />
         )}
         {!dataLoaded && !loading && <div className="load-error-card"><Settings size={20} /><strong>Daten konnten nicht geladen werden</strong><button type="button" className="button button-secondary" onClick={() => { void loadUserData(true) }}>Erneut versuchen</button></div>}
+        </>}
       </main>
       {!onboarding && (
         <nav className="bottom-nav native-bottom-nav" aria-label="Hauptnavigation">
@@ -880,7 +1081,7 @@ function App() {
       <BottomSheet
         title={`${invitePreview?.owner_name || 'Dein Partner'} möchte ihren Zyklus mit dir teilen`}
         eyebrow="PARTNEREINLADUNG"
-        open={Boolean(invitePreview)}
+        open={Boolean(invitePreview) && !onboarding}
         onClose={rejectPartnerInvite}
         className="partner-invite-sheet"
       >

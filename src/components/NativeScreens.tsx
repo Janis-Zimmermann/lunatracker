@@ -5,14 +5,14 @@ import {
   Heart, LogOut, Plus, Shield, Sparkles, Trash2, UserRound,
 } from 'lucide-react'
 import {
-  addDays, differenceInCalendarDays, eachDayOfInterval, endOfMonth, format, getDay, isSameMonth,
+  addDays, differenceInCalendarDays, endOfMonth, format, getDay, isSameMonth,
   parseISO, startOfMonth,
 } from 'date-fns'
 import { de } from 'date-fns/locale'
 import {
-  getActionPrompt, getDayInfo, getEventTypeForAction,
+  getActionPrompt, getDayInfo, getEventTypeForAction, getNextBreakWindow,
 } from '../lib/contraceptionSchedule'
-import { localDateString } from '../lib/cycleEngine'
+import { getCalendarRange, localDateString } from '../lib/cycleEngine'
 import type { CycleStats } from '../lib/cycleEngine'
 import type {
   ContraceptionEvent, ContraceptionEventType, ContraceptionMethod, DailyLog, Period,
@@ -56,15 +56,17 @@ export function TodayScreen({
   const date = parseISO(today)
   const methodInfo = method ? getDayInfo(method, today) : null
   const event = method ? events.find((item) => item.method_id === method.id && item.event_date === today) ?? null : null
-  const daysUntil = stats.daysUntilNextPeriod
   const cycleLength = Math.max(1, Math.round(stats.averageCycleLength ?? 28))
   const cycleProgress = Math.min(1, Math.max(0, (stats.cycleDay ?? 0) / cycleLength))
+  const expectedBreakStart = method?.is_hormonal ? getNextBreakWindow(method, today)?.start ?? null : null
+  const nextPeriodDate = expectedBreakStart ?? stats.nextPeriodDate
+  const daysUntilNextPeriod = nextPeriodDate ? differenceInCalendarDays(parseISO(nextPeriodDate), date) : null
   const forecastDay = methodInfo?.phase === 'break'
     ? `Pausenwoche Tag ${methodInfo.breakDay}/${method?.break_days ?? 0}`
     : periodNow ? `Periode · Tag ${differenceInCalendarDays(parseISO(today), parseISO(periodNow.start_date)) + 1}`
-      : daysUntil === null ? 'Noch keine Prognose'
-        : daysUntil <= 0 ? 'Periode erwartet'
-          : `Periode in ${daysUntil} Tagen`
+      : daysUntilNextPeriod === null ? 'Noch keine Prognose'
+        : daysUntilNextPeriod <= 0 ? 'Periode erwartet'
+          : `Periode in ${daysUntilNextPeriod} Tagen`
   const taskOpen = Boolean(methodInfo?.action && !event)
   const nextDays = Array.from({ length: 7 }, (_, index) => {
     const day = addDays(date, index)
@@ -82,6 +84,18 @@ export function TodayScreen({
     <div className="native-screen today-screen">
       {readOnly && <PartnerViewBadge name={partnerName} />}
       <div className="screen-date">{format(date, 'EEEE, d. MMMM', { locale: de })}</div>
+      {shareCycle && <section className="native-card next-period-card">
+        <span className="eyebrow">NÄCHSTE PERIODE</span>
+        <strong>{methodInfo?.phase === 'break'
+          ? `Pausenwoche Tag ${methodInfo.breakDay}/${method?.break_days ?? 0}`
+          : periodNow
+            ? `Periode Tag ${differenceInCalendarDays(date, parseISO(periodNow.start_date)) + 1}`
+            : daysUntilNextPeriod === null ? 'Noch keine Prognose'
+              : daysUntilNextPeriod <= 0 ? 'Heute erwartet'
+                : `in ${daysUntilNextPeriod} Tagen`}</strong>
+        {nextPeriodDate && methodInfo?.phase !== 'break' && !periodNow
+          && <small>{format(parseISO(nextPeriodDate), 'EEE d. MMM', { locale: de })}</small>}
+      </section>}
       {shareCycle ? <section className="cycle-overview">
         <div className="cycle-greeting">{name ? `Hallo, ${name}` : 'Dein Zyklus heute'}</div>
         <div className={`cycle-ring${methodInfo?.phase === 'break' ? ' ring-break' : ''}`}>
@@ -103,7 +117,7 @@ export function TodayScreen({
       {shareContraception ? <section className={`today-task-card${event && event.event_type !== 'missed' ? ' task-done' : ''}${event?.event_type === 'missed' ? ' task-missed' : ''}`}>
         <div className="task-card-heading">
           <span className="task-card-dot" />
-          <span>{taskOpen ? 'Heute zu tun' : 'Heute'}</span>
+          <span>{taskOpen ? 'Heute zu tun' : 'Nächste Verhütung'}</span>
           {method && !readOnly && <button type="button" className="task-method-link" onClick={() => onNavigate('Verhütung')}>{method.name}</button>}
         </div>
         {event ? (
@@ -171,6 +185,8 @@ export function TodayScreen({
 type CalendarProps = CommonProps & {
   month: Date
   setMonth: (month: Date) => void
+  rangeFrom: string
+  rangeTo: string
   logs: DailyLog[]
   onSelectDate: (date: string) => void
   readOnly?: boolean
@@ -181,7 +197,7 @@ type CalendarProps = CommonProps & {
 }
 
 export function CalendarScreen({
-  today, periods, stats, method, events, expectedBleed, fertileWindow, month, setMonth, logs, onSelectDate,
+  today, periods, stats, method, events, expectedBleed, fertileWindow, month, setMonth, rangeFrom, rangeTo, logs, onSelectDate,
   readOnly = false, partnerName = '', shareCycle = true, shareLogs = true, shareContraception = true,
 }: CalendarProps) {
   const touchStart = useRef<number | null>(null)
@@ -191,11 +207,19 @@ export function CalendarScreen({
     const offset = (getDay(first) + 6) % 7
     const start = addDays(first, -offset)
     const trailing = (7 - ((offset + last.getDate()) % 7)) % 7
-    return eachDayOfInterval({ start, end: addDays(last, trailing) })
+    return getCalendarRange(localDateString(start), localDateString(addDays(last, trailing))).map((date) => parseISO(date))
   }, [month])
+  const firstAllowedMonth = startOfMonth(parseISO(rangeFrom))
+  const lastAllowedMonth = startOfMonth(parseISO(rangeTo))
+  const canPreviousMonth = startOfMonth(month) > firstAllowedMonth
+  const canNextMonth = startOfMonth(month) < lastAllowedMonth
   const logDates = new Set((shareLogs ? logs : []).map((log) => log.log_date))
   const eventByDate = new Map((shareContraception ? events : []).map((event) => [event.event_date, event]))
-  const predictedEnd = shareCycle && stats.nextPeriodDate && stats.averagePeriodLength
+  const periodEstimate = method?.is_hormonal ? expectedBleed?.start ?? null : stats.nextPeriodDate
+  const nextEstimate = periodEstimate && stats.averageCycleLength
+    ? localDateString(addDays(parseISO(periodEstimate), Math.round(stats.averageCycleLength)))
+    : null
+  const predictedEnd = shareCycle && !method?.is_hormonal && stats.nextPeriodDate && stats.averagePeriodLength
     ? localDateString(addDays(parseISO(stats.nextPeriodDate), Math.max(1, Math.round(stats.averagePeriodLength)) - 1))
     : stats.nextPeriodDate
 
@@ -203,7 +227,10 @@ export function CalendarScreen({
     if (touchStart.current === null) return
     const delta = event.changedTouches[0].clientX - touchStart.current
     touchStart.current = null
-    if (Math.abs(delta) > 60) setMonth(startOfMonth(addDays(month, delta > 0 ? -1 : 32)))
+    if (Math.abs(delta) > 60) {
+      const target = startOfMonth(addDays(month, delta > 0 ? -1 : 32))
+      if (target >= firstAllowedMonth && target <= lastAllowedMonth) setMonth(target)
+    }
   }
 
   return (
@@ -212,11 +239,15 @@ export function CalendarScreen({
       {readOnly && !shareCycle && <NotSharedCard title="Periode & Prognose" />}
       {readOnly && !shareContraception && <NotSharedCard title="Verhütung" />}
       {readOnly && !shareLogs && <NotSharedCard title="Stimmung & Symptome" />}
+      {shareCycle && periodEstimate && <p className="calendar-estimate">
+        Nächste Periode ca. {format(parseISO(periodEstimate), 'd. MMM', { locale: de })}
+        {nextEstimate ? ` · danach ca. ${format(parseISO(nextEstimate), 'd. MMM', { locale: de })}` : ''}
+      </p>}
       <div className="calendar-month-row">
         <div><div className="screen-date">Dein Zyklus im Überblick</div><h2>{format(month, 'MMMM yyyy', { locale: de })}</h2></div>
         <div className="month-controls">
-          <button type="button" className="icon-button" onClick={() => setMonth(startOfMonth(addDays(month, -1)))} aria-label="Vorheriger Monat"><ChevronLeft size={20} /></button>
-          <button type="button" className="icon-button" onClick={() => setMonth(startOfMonth(addDays(month, 32)))} aria-label="Nächster Monat"><ChevronRight size={20} /></button>
+          <button type="button" className="icon-button" onClick={() => canPreviousMonth && setMonth(startOfMonth(addDays(month, -1)))} aria-label="Vorheriger Monat" disabled={!canPreviousMonth}><ChevronLeft size={20} /></button>
+          <button type="button" className="icon-button" onClick={() => canNextMonth && setMonth(startOfMonth(addDays(month, 32)))} aria-label="Nächster Monat" disabled={!canNextMonth}><ChevronRight size={20} /></button>
         </div>
       </div>
       <section className="native-card calendar-card" onTouchStart={(event) => { touchStart.current = event.touches[0].clientX }} onTouchEnd={endSwipe}>
@@ -224,8 +255,9 @@ export function CalendarScreen({
         <div className="calendar-grid native-calendar-grid">
           {calendarDays.map((day) => {
             const date = localDateString(day)
+            const withinRange = date >= rangeFrom && date <= rangeTo
             const period = shareCycle && periods.some((item) => date >= item.start_date && date <= (item.end_date ?? today))
-            const prediction = Boolean(shareCycle && stats.nextPeriodDate && predictedEnd && date >= stats.nextPeriodDate && date <= predictedEnd)
+            const prediction = Boolean(shareCycle && !method?.is_hormonal && stats.nextPeriodDate && predictedEnd && date >= stats.nextPeriodDate && date <= predictedEnd)
             const pause = Boolean(shareContraception && expectedBleed && date >= expectedBleed.start && date <= expectedBleed.end)
             const fertile = Boolean(shareCycle && fertileWindow && date >= fertileWindow.start && date <= fertileWindow.end)
             const event = eventByDate.get(date)
@@ -239,7 +271,7 @@ export function CalendarScreen({
             if (event?.event_type === 'missed') classes.push('event-missed')
             else if (event) classes.push('event-done')
             return (
-              <button type="button" key={date} className={classes.join(' ')} onClick={() => onSelectDate(date)} aria-label={`${format(day, 'd. MMMM yyyy', { locale: de })}${period ? ', Periode' : ''}`}>
+              <button type="button" key={date} className={classes.join(' ')} onClick={() => onSelectDate(date)} disabled={!withinRange} aria-label={`${format(day, 'd. MMMM yyyy', { locale: de })}${period ? ', Periode' : ''}`}>
                 <span>{format(day, 'd')}</span>
                 {event?.event_type === 'missed' ? <i className="calendar-status missed" /> : event ? <Check className="calendar-check" size={13} /> : action ? <i className="calendar-status action" /> : logDates.has(date) ? <i className="calendar-status logged" /> : null}
                 {(prediction || pause) && !period && <i className="calendar-status forecast" />}

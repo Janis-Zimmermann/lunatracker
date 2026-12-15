@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { getDayInfo, getNextBreakWindow } from './contraceptionSchedule'
+import { getCycleStartDate, getDayInfo, getNextBreakWindow } from './contraceptionSchedule'
 import type { ContraceptionMethod, ContraceptionMethodType } from './types'
 
 function method(
@@ -25,6 +25,16 @@ function method(
 }
 
 describe('getDayInfo', () => {
+  it('rechnet den aktuellen Zyklusstart für Pflaster, Ring und Pille zurück', () => {
+    expect(getCycleStartDate('patch', { phase: 'active', unitNumber: 2 }, '2027-01-05')).toBe('2026-12-29')
+    expect(getCycleStartDate('patch', { phase: 'active', unitNumber: 3 }, '2027-01-05')).toBe('2026-12-22')
+    expect(getCycleStartDate('patch', { phase: 'break', breakDay: 1 }, '2027-01-12')).toBe('2026-12-22')
+    expect(getCycleStartDate('ring', { phase: 'active', unitNumber: 1 }, '2027-01-05')).toBe('2027-01-05')
+    expect(getCycleStartDate('ring', { phase: 'break', breakDay: 4 }, '2027-01-05')).toBe('2026-12-15')
+    expect(getCycleStartDate('pill_21_7', { phase: 'active', unitNumber: 6 }, '2027-01-05')).toBe('2026-12-31')
+    expect(getCycleStartDate('pill_21_7', { phase: 'break', breakDay: 3 }, '2027-01-05')).toBe('2026-12-13')
+  })
+
   it('plant das Pflaster an Tag 0, 7 und 14 sowie Entfernen und Pause ab Tag 21', () => {
     const patch = method('patch', '2026-12-01', 7, 3, 7)
 
