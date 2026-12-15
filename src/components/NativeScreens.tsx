@@ -36,6 +36,11 @@ type TodayProps = Omit<CommonProps, 'expectedBleed' | 'fertileWindow'> & {
   periodNow: Period | null
   todayLog: DailyLog | null
   busy: boolean
+  readOnly?: boolean
+  partnerName?: string
+  shareCycle?: boolean
+  shareLogs?: boolean
+  shareContraception?: boolean
   onPeriod: () => void
   onOpenDay: (date: string) => void
   onSaveEvent: (date: string, type: ContraceptionEventType) => void
@@ -45,7 +50,8 @@ type TodayProps = Omit<CommonProps, 'expectedBleed' | 'fertileWindow'> & {
 
 export function TodayScreen({
   today, periods, stats, method, events, name, periodNow, todayLog,
-  busy, onPeriod, onOpenDay, onSaveEvent, onDeleteEvent, onNavigate,
+  busy, readOnly = false, partnerName = '', shareCycle = true, shareLogs = true, shareContraception = true,
+  onPeriod, onOpenDay, onSaveEvent, onDeleteEvent, onNavigate,
 }: TodayProps) {
   const date = parseISO(today)
   const methodInfo = method ? getDayInfo(method, today) : null
@@ -74,8 +80,9 @@ export function TodayScreen({
 
   return (
     <div className="native-screen today-screen">
+      {readOnly && <PartnerViewBadge name={partnerName} />}
       <div className="screen-date">{format(date, 'EEEE, d. MMMM', { locale: de })}</div>
-      <section className="cycle-overview">
+      {shareCycle ? <section className="cycle-overview">
         <div className="cycle-greeting">{name ? `Hallo, ${name}` : 'Dein Zyklus heute'}</div>
         <div className={`cycle-ring${methodInfo?.phase === 'break' ? ' ring-break' : ''}`}>
           <svg viewBox="0 0 180 180" aria-hidden="true">
@@ -91,42 +98,46 @@ export function TodayScreen({
         <button type="button" className="text-link cycle-detail-link" onClick={() => onNavigate('Kalender')}>
           Ø {stats.averageCycleLength ? `${Math.round(stats.averageCycleLength)} Tage` : '–'} Zyklus <ChevronRight size={14} />
         </button>
-      </section>
+      </section> : <NotSharedCard title="Periode & Prognose" />}
 
-      <section className={`today-task-card${event && event.event_type !== 'missed' ? ' task-done' : ''}${event?.event_type === 'missed' ? ' task-missed' : ''}`}>
+      {shareContraception ? <section className={`today-task-card${event && event.event_type !== 'missed' ? ' task-done' : ''}${event?.event_type === 'missed' ? ' task-missed' : ''}`}>
         <div className="task-card-heading">
           <span className="task-card-dot" />
           <span>{taskOpen ? 'Heute zu tun' : 'Heute'}</span>
-          {method && <button type="button" className="task-method-link" onClick={() => onNavigate('Verhütung')}>{method.name}</button>}
+          {method && !readOnly && <button type="button" className="task-method-link" onClick={() => onNavigate('Verhütung')}>{method.name}</button>}
         </div>
         {event ? (
           <div className="task-result">
             {event.event_type === 'missed' ? <span className="missed-result-mark">!</span> : <Check size={19} />}
             <div>
-              <strong>{event.event_type === 'missed' ? 'Als vergessen eingetragen' : `Erledigt${formatTime(event.occurred_at) ? ` um ${formatTime(event.occurred_at)}` : ''}`}</strong>
+              <strong>{`${readOnly ? `${partnerName}: ` : ''}${event.event_type === 'missed' ? 'Als vergessen eingetragen' : `Erledigt${formatTime(event.occurred_at) ? ` um ${formatTime(event.occurred_at)}` : ''}`}`}</strong>
               {event.event_type === 'missed' && <small>Packungsbeilage beachten oder Ärztin/Apotheke fragen.</small>}
             </div>
-            <button type="button" className="text-link" onClick={() => onDeleteEvent(event)} disabled={busy}>Rückgängig</button>
+            {!readOnly && <button type="button" className="text-link" onClick={() => onDeleteEvent(event)} disabled={busy}>Rückgängig</button>}
           </div>
         ) : methodInfo?.action && method ? (
           <>
-            <strong className="task-title">{getActionPrompt(method, methodInfo).replace(/^Heute\s+/, '')}</strong>
-            <div className="task-action-row">
+            <strong className="task-title">{readOnly
+              ? `${partnerName}: ${getActionPrompt(method, methodInfo)} – noch offen`
+              : getActionPrompt(method, methodInfo).replace(/^Heute\s+/, '')}</strong>
+            {!readOnly && <div className="task-action-row">
               <button type="button" className="button button-primary task-complete" disabled={busy} onClick={() => onSaveEvent(today, getEventTypeForAction(methodInfo.action!))}>
                 <Check size={18} /> Erledigt
               </button>
               <button type="button" className="text-link task-forgot" disabled={busy} onClick={() => onSaveEvent(today, 'missed')}>Vergessen</button>
-            </div>
+            </div>}
           </>
         ) : (
           <div className="no-task-copy">
-            <strong>{methodInfo?.phase === 'break' ? `Pausenwoche · Tag ${methodInfo.breakDay}/${method?.break_days ?? 0}` : method ? 'Heute nichts zu tun' : 'Keine Methode eingetragen'}</strong>
+            <strong>{`${readOnly ? `${partnerName}: ` : ''}${methodInfo?.phase === 'break' ? `Pausenwoche · Tag ${methodInfo.breakDay}/${method?.break_days ?? 0}` : method ? 'Heute nichts zu tun' : 'Keine Methode eingetragen'}`}</strong>
             {methodInfo?.nextActionDate && <small>Nächste Aktion am {format(parseISO(methodInfo.nextActionDate), 'd. MMM', { locale: de })}</small>}
           </div>
         )}
-      </section>
+      </section> : <NotSharedCard title="Verhütung" />}
 
-      <div className="quick-actions">
+      {readOnly && shareLogs && <ReadOnlyLogCard log={todayLog} />}
+      {readOnly && !shareLogs && <NotSharedCard title="Stimmung & Symptome" />}
+      {!readOnly && <div className="quick-actions">
         <button type="button" className="quick-action" onClick={onPeriod}>
           <span className="quick-action-icon rose"><Droplets size={20} /></span>
           <small>{periodNow ? 'Periode endet' : 'Periode startet'}</small>
@@ -139,9 +150,9 @@ export function TodayScreen({
           <span className="quick-action-icon peach"><CalendarDays size={20} /></span>
           <small>Kalender</small>
         </button>
-      </div>
+      </div>}
 
-      <section className="week-preview">
+      {shareCycle && !readOnly && <section className="week-preview">
         <div className="week-preview-heading"><strong>Nächste 7 Tage</strong><button type="button" className="text-link" onClick={() => onNavigate('Kalender')}>Kalender <ChevronRight size={14} /></button></div>
         <div className="week-strip">
           {nextDays.map(({ day, dayString, period, predicted, pause, action }, index) => (
@@ -152,7 +163,7 @@ export function TodayScreen({
             </button>
           ))}
         </div>
-      </section>
+      </section>}
     </div>
   )
 }
@@ -162,10 +173,16 @@ type CalendarProps = CommonProps & {
   setMonth: (month: Date) => void
   logs: DailyLog[]
   onSelectDate: (date: string) => void
+  readOnly?: boolean
+  partnerName?: string
+  shareCycle?: boolean
+  shareLogs?: boolean
+  shareContraception?: boolean
 }
 
 export function CalendarScreen({
   today, periods, stats, method, events, expectedBleed, fertileWindow, month, setMonth, logs, onSelectDate,
+  readOnly = false, partnerName = '', shareCycle = true, shareLogs = true, shareContraception = true,
 }: CalendarProps) {
   const touchStart = useRef<number | null>(null)
   const calendarDays = useMemo(() => {
@@ -176,9 +193,9 @@ export function CalendarScreen({
     const trailing = (7 - ((offset + last.getDate()) % 7)) % 7
     return eachDayOfInterval({ start, end: addDays(last, trailing) })
   }, [month])
-  const logDates = new Set(logs.map((log) => log.log_date))
-  const eventByDate = new Map(events.map((event) => [event.event_date, event]))
-  const predictedEnd = stats.nextPeriodDate && stats.averagePeriodLength
+  const logDates = new Set((shareLogs ? logs : []).map((log) => log.log_date))
+  const eventByDate = new Map((shareContraception ? events : []).map((event) => [event.event_date, event]))
+  const predictedEnd = shareCycle && stats.nextPeriodDate && stats.averagePeriodLength
     ? localDateString(addDays(parseISO(stats.nextPeriodDate), Math.max(1, Math.round(stats.averagePeriodLength)) - 1))
     : stats.nextPeriodDate
 
@@ -191,6 +208,10 @@ export function CalendarScreen({
 
   return (
     <div className="native-screen calendar-screen">
+      {readOnly && <PartnerViewBadge name={partnerName} />}
+      {readOnly && !shareCycle && <NotSharedCard title="Periode & Prognose" />}
+      {readOnly && !shareContraception && <NotSharedCard title="Verhütung" />}
+      {readOnly && !shareLogs && <NotSharedCard title="Stimmung & Symptome" />}
       <div className="calendar-month-row">
         <div><div className="screen-date">Dein Zyklus im Überblick</div><h2>{format(month, 'MMMM yyyy', { locale: de })}</h2></div>
         <div className="month-controls">
@@ -203,12 +224,12 @@ export function CalendarScreen({
         <div className="calendar-grid native-calendar-grid">
           {calendarDays.map((day) => {
             const date = localDateString(day)
-            const period = periods.some((item) => date >= item.start_date && date <= (item.end_date ?? today))
-            const prediction = Boolean(stats.nextPeriodDate && predictedEnd && date >= stats.nextPeriodDate && date <= predictedEnd)
-            const pause = Boolean(expectedBleed && date >= expectedBleed.start && date <= expectedBleed.end)
-            const fertile = Boolean(fertileWindow && date >= fertileWindow.start && date <= fertileWindow.end)
+            const period = shareCycle && periods.some((item) => date >= item.start_date && date <= (item.end_date ?? today))
+            const prediction = Boolean(shareCycle && stats.nextPeriodDate && predictedEnd && date >= stats.nextPeriodDate && date <= predictedEnd)
+            const pause = Boolean(shareContraception && expectedBleed && date >= expectedBleed.start && date <= expectedBleed.end)
+            const fertile = Boolean(shareCycle && fertileWindow && date >= fertileWindow.start && date <= fertileWindow.end)
             const event = eventByDate.get(date)
-            const action = Boolean(method && getDayInfo(method, date).action)
+            const action = Boolean(shareContraception && method && getDayInfo(method, date).action)
             const classes = ['calendar-day', 'native-calendar-day']
             if (!isSameMonth(day, month)) classes.push('outside')
             if (period) classes.push('period-day')
@@ -227,18 +248,17 @@ export function CalendarScreen({
           })}
         </div>
         <div className="calendar-legend">
-          <span><i className="legend-dot period-dot" />Periode</span>
-          <span><i className="legend-dot forecast-dot" />Erwartet</span>
-          <span><i className="legend-dot action-dot" />Aktion</span>
-          <span><Check size={13} className="legend-check" />Erledigt</span>
-          <span><i className="legend-dot missed-dot" />Vergessen</span>
+          {shareCycle && <><span><i className="legend-dot period-dot" />Periode</span><span><i className="legend-dot forecast-dot" />Erwartet</span></>}
+          {shareContraception && <span><i className="legend-dot action-dot" />Aktion</span>}
+          {shareContraception && <span><Check size={13} className="legend-check" />Erledigt</span>}
+          {shareContraception && <span><i className="legend-dot missed-dot" />Vergessen</span>}
         </div>
       </section>
-      <section className="native-card cycle-stats-card">
+      {shareCycle && <section className="native-card cycle-stats-card">
         <div className="cycle-stat"><span><Activity size={17} />Ø Zykluslänge</span><strong>{stats.averageCycleLength ? `${Math.round(stats.averageCycleLength)} Tage` : '–'}</strong></div>
         <div className="cycle-stat"><span><Droplets size={17} />Ø Periodenlänge</span><strong>{stats.averagePeriodLength ? `${Math.round(stats.averagePeriodLength)} Tage` : '–'}</strong></div>
         <p><CircleHelp size={14} /> Prognosen sind Schätzungen.</p>
-      </section>
+      </section>}
     </div>
   )
 }
@@ -251,13 +271,15 @@ type MoreProps = {
   onProfile: () => void
   onMethod: () => void
   onInstall: () => void
+  onPartner: () => void
   onLogout: () => void
   onDelete: () => void
   userId: string
+  partnerDetail: string
 }
 
 export function MoreScreen({
-  name, email, averageCycleLength, averagePeriodLength, onProfile, onMethod, onInstall, onLogout, onDelete, userId,
+  name, email, averageCycleLength, averagePeriodLength, onProfile, onMethod, onInstall, onPartner, onLogout, onDelete, userId, partnerDetail,
 }: MoreProps) {
   return (
     <div className="native-screen more-screen">
@@ -279,6 +301,9 @@ export function MoreScreen({
       <SettingsGroup title="ERINNERUNGEN">
         <div className="settings-row settings-row-push"><span className="settings-row-icon"><CalendarDays size={18} /></span><div className="settings-row-copy"><strong>Push-Erinnerungen</strong></div></div>
         <div className="settings-push-content"><PushReminderSettings userId={userId} /></div>
+      </SettingsGroup>
+      <SettingsGroup title="TEILEN">
+        <SettingsRow icon={UserRound} title="Partner" detail={partnerDetail} onClick={onPartner} />
       </SettingsGroup>
       <SettingsGroup title="KONTO">
         <SettingsRow icon={LogOut} title="Abmelden" onClick={onLogout} />
@@ -308,6 +333,85 @@ function SettingsRow({
       <span className="settings-row-copy"><strong>{title}</strong>{detail && <small>{detail}</small>}</span>
       <ChevronRight size={18} className="settings-chevron" />
     </button>
+  )
+}
+
+export function PartnerViewBadge({ name }: { name: string }) {
+  return <div className="partner-view-badge"><UserRound size={14} /> Ansicht von {name || 'Partner'}</div>
+}
+
+function NotSharedCard({ title }: { title: string }) {
+  return <div className="not-shared-card"><span>{title}</span><strong>Nicht geteilt</strong></div>
+}
+
+function ReadOnlyLogCard({ log }: { log: DailyLog | null }) {
+  const details = log ? [
+    log.flow ? `Stärke: ${log.flow}` : null,
+    `Schmerzen: ${log.pain_level}/10`,
+    log.mood,
+    ...(log.symptoms ?? []),
+    log.note,
+  ].filter(Boolean) : []
+  return (
+    <section className="native-card read-only-log-card">
+      <strong>Stimmung & Symptome</strong>
+      <p>{details.length ? details.join(' · ') : 'Kein Eintrag für heute.'}</p>
+    </section>
+  )
+}
+
+type PartnerDaySheetProps = {
+  date: string
+  period: Period | null
+  log: DailyLog | null
+  method: ContraceptionMethod | null
+  event: ContraceptionEvent | null
+  shareCycle: boolean
+  shareLogs: boolean
+  shareContraception: boolean
+  onClose: () => void
+}
+
+export function PartnerDaySheet({
+  date, period, log, method, event, shareCycle, shareLogs, shareContraception, onClose,
+}: PartnerDaySheetProps) {
+  const info = method ? getDayInfo(method, date) : null
+  const planned = method && info?.action
+    ? getActionPrompt(method, info)
+    : info?.phase === 'break'
+      ? `Pausenwoche · Tag ${info.breakDay}/${method?.break_days ?? 0}`
+      : 'Heute nichts zu tun.'
+
+  return (
+    <BottomSheet title={format(parseISO(date), 'EEEE, d. MMMM', { locale: de })} eyebrow="PARTNERANSICHT" open onClose={onClose} className="partner-day-sheet">
+      {shareCycle ? (
+        <section className="sheet-section">
+          <h3>Periode</h3>
+          <p>{period ? period.end_date ? 'Periode erfasst' : 'Periode läuft' : 'Keine Periode erfasst'}</p>
+        </section>
+      ) : <NotSharedCard title="Periode & Prognose" />}
+      {shareLogs ? (
+        <section className="sheet-section partner-day-log">
+          <h3>Stimmung & Symptome</h3>
+          {log ? (
+            <dl>
+              {log.flow && <div><dt>Stärke</dt><dd>{log.flow}</dd></div>}
+              <div><dt>Schmerzen</dt><dd>{log.pain_level}/10</dd></div>
+              {log.mood && <div><dt>Stimmung</dt><dd>{log.mood}</dd></div>}
+              {log.symptoms?.length > 0 && <div><dt>Symptome</dt><dd>{log.symptoms.join(' · ')}</dd></div>}
+              {log.note && <div><dt>Notiz</dt><dd>{log.note}</dd></div>}
+            </dl>
+          ) : <p>Kein Eintrag an diesem Tag.</p>}
+        </section>
+      ) : <NotSharedCard title="Stimmung & Symptome" />}
+      {shareContraception ? (
+        <section className="sheet-section">
+          <h3>Verhütung</h3>
+          <p className="sheet-plan">{planned}</p>
+          {event && <p>{event.event_type === 'missed' ? 'Als vergessen eingetragen' : `Erledigt${formatTime(event.occurred_at) ? ` um ${formatTime(event.occurred_at)}` : ''}`}</p>}
+        </section>
+      ) : <NotSharedCard title="Verhütung" />}
+    </BottomSheet>
   )
 }
 

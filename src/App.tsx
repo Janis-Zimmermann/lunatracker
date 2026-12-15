@@ -7,21 +7,32 @@ import {
 import { startOfMonth } from 'date-fns'
 import { supabase } from './lib/supabase'
 import { getCycleStats, getFertileWindow, todayLocal } from './lib/cycleEngine'
+import { isPartnerInviteExpired } from './lib/partnerLinks'
 import {
   getActionButtonLabel, getDayInfo, getNextBreakWindow,
 } from './lib/contraceptionSchedule'
 import type { ContraceptionTemplate } from './lib/contraceptionSchedule'
 import type {
-  ContraceptionEvent, ContraceptionEventType, ContraceptionMethod, DailyLog, Period,
+  ContraceptionEvent, ContraceptionEventType, ContraceptionMethod, DailyLog, PartnerInvitePreview,
+  PartnerLink, Period,
 } from './lib/types'
 import BottomSheet from './components/BottomSheet'
 import ContraceptionPage from './components/ContraceptionPage'
-import { CalendarScreen, CycleDaySheet, MoreScreen, TodayScreen } from './components/NativeScreens'
+import { CalendarScreen, CycleDaySheet, MoreScreen, PartnerDaySheet, TodayScreen } from './components/NativeScreens'
+import PartnerSheet from './components/PartnerSheet'
 import type { LogDraft } from './components/NativeTypes'
 
 type Tab = 'Heute' | 'Kalender' | 'Verhütung' | 'Mehr'
 type User = { id: string; email?: string }
-type MoreSheet = 'profile' | 'install' | 'logout' | 'delete' | null
+type MoreSheet = 'profile' | 'install' | 'logout' | 'delete' | 'partner' | null
+type PartnerData = {
+  periods: Period[]
+  logs: DailyLog[]
+  methods: ContraceptionMethod[]
+  events: ContraceptionEvent[]
+}
+
+const inviteStorageKey = 'zyklustracker.partnerInviteCode'
 
 const tabs: { name: Tab; icon: typeof CalendarDays }[] = [
   { name: 'Heute', icon: House },
@@ -43,6 +54,26 @@ function App() {
   const [logs, setLogs] = useState<DailyLog[]>([])
   const [methods, setMethods] = useState<ContraceptionMethod[]>([])
   const [events, setEvents] = useState<ContraceptionEvent[]>([])
+  const [ownerLink, setOwnerLink] = useState<PartnerLink | null>(null)
+  const [incomingLink, setIncomingLink] = useState<PartnerLink | null>(null)
+  const [partnerData, setPartnerData] = useState<PartnerData>({ periods: [], logs: [], methods: [], events: [] })
+  const [partnerOwnerName, setPartnerOwnerName] = useState('')
+  const [partnerLoading, setPartnerLoading] = useState(false)
+  const [partnerView, setPartnerView] = useState(false)
+  const [partnerViewChosen, setPartnerViewChosen] = useState(false)
+  const [inviteCode, setInviteCode] = useState<string | null>(() => {
+    try {
+      const codeFromUrl = new URLSearchParams(window.location.search).get('code')
+      if (codeFromUrl) {
+        window.localStorage.setItem(inviteStorageKey, codeFromUrl)
+        return codeFromUrl
+      }
+      return window.localStorage.getItem(inviteStorageKey)
+    } catch {
+      return null
+    }
+  })
+  const [invitePreview, setInvitePreview] = useState<PartnerInvitePreview | null>(null)
   const [profileName, setProfileName] = useState('')
   const [profileDraft, setProfileDraft] = useState('')
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login')
@@ -51,6 +82,7 @@ function App() {
   const [authBusy, setAuthBusy] = useState(false)
   const [month, setMonth] = useState(() => startOfMonth(new Date()))
   const [selectedDate, setSelectedDate] = useState<string | null>(null)
+  const [partnerSelectedDate, setPartnerSelectedDate] = useState<string | null>(null)
   const [logDraft, setLogDraft] = useState<LogDraft>(emptyLog)
   const [moreSheet, setMoreSheet] = useState<MoreSheet>(null)
   const [busy, setBusy] = useState(false)
@@ -59,16 +91,23 @@ function App() {
   const shellRef = useRef<HTMLDivElement>(null)
   const touchStartY = useRef<number | null>(null)
   const loadGeneration = useRef(0)
+  const partnerLoadGeneration = useRef(0)
 
   const today = todayLocal()
   const activeMethod = methods.find((method) => method.is_active) ?? null
-  const stats = useMemo(() => getCycleStats(periods, today), [periods, today])
-  const expectedBleedWindow = activeMethod ? getNextBreakWindow(activeMethod, today) : null
+  const viewingPartner = (tab === 'Heute' || tab === 'Kalender') && partnerView && Boolean(incomingLink)
+  const screenPeriods = viewingPartner ? incomingLink?.share_cycle ? partnerData.periods : [] : periods
+  const screenLogs = viewingPartner ? incomingLink?.share_logs ? partnerData.logs : [] : logs
+  const screenMethods = viewingPartner ? incomingLink?.share_contraception ? partnerData.methods : [] : methods
+  const screenEvents = viewingPartner ? incomingLink?.share_contraception ? partnerData.events : [] : events
+  const screenMethod = screenMethods.find((method) => method.is_active) ?? null
+  const stats = useMemo(() => getCycleStats(screenPeriods, today), [screenPeriods, today])
+  const expectedBleedWindow = screenMethod ? getNextBreakWindow(screenMethod, today) : null
   const fertileWindow = useMemo(
-    () => activeMethod?.is_hormonal ? null : getFertileWindow(periods, stats),
-    [activeMethod, periods, stats],
+    () => screenMethod?.is_hormonal ? null : getFertileWindow(screenPeriods, stats),
+    [screenMethod, screenPeriods, stats],
   )
-  const currentPeriod = periods.find((period) => period.start_date <= today && (!period.end_date || period.end_date >= today)) ?? null
+  const currentPeriod = screenPeriods.find((period) => period.start_date <= today && (!period.end_date || period.end_date >= today)) ?? null
   const selectedPeriod = selectedDate
     ? periods.find((period) => selectedDate >= period.start_date && selectedDate <= (period.end_date ?? today)) ?? null
     : null
@@ -76,9 +115,18 @@ function App() {
   const selectedEvent = selectedDate && activeMethod
     ? events.find((event) => event.method_id === activeMethod.id && event.event_date === selectedDate) ?? null
     : null
+  const selectedPartnerPeriod = partnerSelectedDate
+    ? screenPeriods.find((period) => partnerSelectedDate >= period.start_date && partnerSelectedDate <= (period.end_date ?? today)) ?? null
+    : null
+  const selectedPartnerLog = partnerSelectedDate
+    ? screenLogs.find((log) => log.log_date === partnerSelectedDate) ?? null
+    : null
+  const selectedPartnerEvent = partnerSelectedDate && screenMethod
+    ? screenEvents.find((event) => event.method_id === screenMethod.id && event.event_date === partnerSelectedDate) ?? null
+    : null
   const openTodayTask = Boolean(activeMethod && getDayInfo(activeMethod, today).action
     && !events.some((event) => event.method_id === activeMethod.id && event.event_date === today))
-  const onboarding = dataLoaded && !activeMethod
+  const onboarding = dataLoaded && !activeMethod && !incomingLink
 
   const loadUserData = useCallback(async (showLoading: boolean) => {
     if (!user || !supabase) return
@@ -88,28 +136,80 @@ function App() {
       setDataLoaded(false)
     }
     setError('')
-    const [periodResult, logResult, methodResult, eventResult, profileResult] = await Promise.all([
-      supabase.from('periods').select('*').order('start_date', { ascending: false }),
-      supabase.from('daily_logs').select('*').order('log_date', { ascending: false }),
-      supabase.from('contraception_methods').select('*').order('start_date', { ascending: false }),
-      supabase.from('contraception_events').select('*').order('event_date', { ascending: false }).order('occurred_at', { ascending: false }),
-      supabase.from('profiles').select('*').maybeSingle(),
+    const [periodResult, logResult, methodResult, eventResult, profileResult, ownerLinkResult, incomingLinkResult] = await Promise.all([
+      supabase.from('periods').select('*').eq('user_id', user.id).order('start_date', { ascending: false }),
+      supabase.from('daily_logs').select('*').eq('user_id', user.id).order('log_date', { ascending: false }),
+      supabase.from('contraception_methods').select('*').eq('user_id', user.id).order('start_date', { ascending: false }),
+      supabase.from('contraception_events').select('*').eq('user_id', user.id).order('event_date', { ascending: false }).order('occurred_at', { ascending: false }),
+      supabase.from('profiles').select('*').eq('user_id', user.id).maybeSingle(),
+      supabase.from('partner_links').select('*').eq('owner_id', user.id).maybeSingle(),
+      supabase.from('partner_links').select('*').eq('partner_id', user.id).eq('status', 'active').order('accepted_at', { ascending: false }).limit(1).maybeSingle(),
     ])
     if (generation !== loadGeneration.current) return
-    const firstError = periodResult.error ?? logResult.error ?? methodResult.error ?? eventResult.error ?? profileResult.error
+    const firstError = periodResult.error ?? logResult.error ?? methodResult.error ?? eventResult.error
+      ?? profileResult.error ?? ownerLinkResult.error ?? incomingLinkResult.error
     if (firstError) setError(`Daten konnten nicht geladen werden: ${firstError.message}`)
     else {
       setPeriods(periodResult.data ?? [])
       setLogs(logResult.data ?? [])
       setMethods(methodResult.data ?? [])
       setEvents(eventResult.data ?? [])
-      const name = profileResult.data?.full_name ?? ''
+      setOwnerLink(ownerLinkResult.data)
+      setIncomingLink(incomingLinkResult.data)
+      const name = profileResult.data?.display_name ?? profileResult.data?.full_name ?? ''
       setProfileName(name)
       setProfileDraft(name)
       setDataLoaded(true)
     }
     setLoading(false)
   }, [user])
+
+  const loadPartnerData = useCallback(async (link: PartnerLink) => {
+    if (!supabase) return
+    const generation = ++partnerLoadGeneration.current
+    setPartnerLoading(true)
+    const [periodResult, logResult, methodResult, eventResult, profileResult] = await Promise.all([
+      link.share_cycle
+        ? supabase.from('periods').select('*').eq('user_id', link.owner_id).order('start_date', { ascending: false })
+        : Promise.resolve({ data: [] as Period[], error: null }),
+      link.share_logs
+        ? supabase.from('daily_logs').select('*').eq('user_id', link.owner_id).order('log_date', { ascending: false })
+        : Promise.resolve({ data: [] as DailyLog[], error: null }),
+      link.share_contraception
+        ? supabase.from('contraception_methods').select('*').eq('user_id', link.owner_id).order('start_date', { ascending: false })
+        : Promise.resolve({ data: [] as ContraceptionMethod[], error: null }),
+      link.share_contraception
+        ? supabase.from('contraception_events').select('*').eq('user_id', link.owner_id).order('event_date', { ascending: false }).order('occurred_at', { ascending: false })
+        : Promise.resolve({ data: [] as ContraceptionEvent[], error: null }),
+      supabase.from('profiles').select('display_name').eq('user_id', link.owner_id).maybeSingle(),
+    ])
+    if (generation !== partnerLoadGeneration.current) return
+    const firstError = periodResult.error ?? logResult.error ?? methodResult.error ?? eventResult.error ?? profileResult.error
+    if (firstError) setError(`Geteilte Daten konnten nicht geladen werden: ${firstError.message}`)
+    else {
+      setPartnerData({
+        periods: periodResult.data ?? [],
+        logs: logResult.data ?? [],
+        methods: methodResult.data ?? [],
+        events: eventResult.data ?? [],
+      })
+      setPartnerOwnerName(profileResult.data?.display_name ?? '')
+    }
+    setPartnerLoading(false)
+  }, [])
+
+  const clearInviteCode = useCallback(() => {
+    try {
+      window.localStorage.removeItem(inviteStorageKey)
+      if (window.location.search) {
+        window.history.replaceState({}, '', `${window.location.pathname}${window.location.hash}`)
+      }
+    } catch (storageError) {
+      setError(`Einladungscode konnte nicht aus diesem Gerät entfernt werden: ${storageError instanceof Error ? storageError.message : 'Speicher nicht verfügbar.'}`)
+    }
+    setInviteCode(null)
+    setInvitePreview(null)
+  }, [])
 
   useEffect(() => {
     if (!supabase) {
@@ -137,10 +237,18 @@ function App() {
   useEffect(() => {
     if (!user || !supabase) {
       loadGeneration.current += 1
+      partnerLoadGeneration.current += 1
       setPeriods([])
       setLogs([])
       setMethods([])
       setEvents([])
+      setOwnerLink(null)
+      setIncomingLink(null)
+      setPartnerData({ periods: [], logs: [], methods: [], events: [] })
+      setPartnerOwnerName('')
+      setPartnerView(false)
+      setPartnerViewChosen(false)
+      setInvitePreview(null)
       setDataLoaded(false)
       setProfileName('')
       setProfileDraft('')
@@ -150,8 +258,44 @@ function App() {
   }, [user, loadUserData])
 
   useEffect(() => {
-    if (user && dataLoaded && !activeMethod) setTab('Verhütung')
-  }, [user, dataLoaded, activeMethod])
+    if (!incomingLink) {
+      setPartnerData({ periods: [], logs: [], methods: [], events: [] })
+      setPartnerOwnerName('')
+      setPartnerLoading(false)
+      return
+    }
+    void loadPartnerData(incomingLink)
+  }, [incomingLink, loadPartnerData])
+
+  useEffect(() => {
+    if (!user || !supabase || !inviteCode || invitePreview) return
+    let active = true
+    supabase.rpc('get_partner_invite', { p_code: inviteCode }).then(({ data, error: inviteError }) => {
+      if (!active) return
+      if (inviteError) {
+        setError('Einladung konnte nicht geprüft werden. Bitte fordere einen neuen Link an.')
+        return
+      }
+      const preview = data?.[0]
+      if (!preview) {
+        setError('Diese Einladung ist ungültig oder abgelaufen. Bitte fordere einen neuen Link an.')
+        clearInviteCode()
+        return
+      }
+      setInvitePreview(preview)
+    })
+    return () => { active = false }
+  }, [user?.id, inviteCode, invitePreview, clearInviteCode])
+
+  useEffect(() => {
+    if (user && dataLoaded && !activeMethod && !incomingLink) setTab('Verhütung')
+  }, [user, dataLoaded, activeMethod, incomingLink])
+
+  useEffect(() => {
+    if (!user || !dataLoaded || !incomingLink || partnerViewChosen) return
+    setPartnerView(periods.length === 0 && methods.length === 0)
+    setPartnerViewChosen(true)
+  }, [user, dataLoaded, incomingLink, partnerViewChosen, periods.length, methods.length])
 
   useEffect(() => {
     if (!selectedDate) {
@@ -203,8 +347,8 @@ function App() {
       return
     }
     const result = existing
-      ? await supabase.from('periods').update({ end_date: date }).eq('id', existing.id).select().single()
-      : await supabase.from('periods').insert({ user_id: user.id, start_date: date, end_date: null }).select().single()
+      ? await supabase.from('periods').update({ end_date: date }).eq('id', existing.id).eq('user_id', user.id).select().single()
+      : await supabase.from('periods').insert({ user_id: user.id, start_date: date, end_date: null }).select().eq('user_id', user.id).single()
     if (result.error) setError(`Periode konnte nicht gespeichert werden: ${result.error.message}`)
     else {
       setPeriods((previous) => existing
@@ -228,8 +372,8 @@ function App() {
       note: logDraft.note.trim() || null,
     }
     const result = existing
-      ? await supabase.from('daily_logs').update(values).eq('id', existing.id).select().single()
-      : await supabase.from('daily_logs').insert({ user_id: user.id, log_date: date, ...values }).select().single()
+      ? await supabase.from('daily_logs').update(values).eq('id', existing.id).eq('user_id', user.id).select().single()
+      : await supabase.from('daily_logs').insert({ user_id: user.id, log_date: date, ...values }).select().eq('user_id', user.id).single()
     if (result.error) setError(`Tageseintrag konnte nicht gespeichert werden: ${result.error.message}`)
     else {
       setLogs((previous) => existing
@@ -267,7 +411,7 @@ function App() {
       reminder_time: reminderTime || null,
       is_hormonal: template.is_hormonal,
       is_active: true,
-    }).select().single()
+    }).select().eq('user_id', user.id).single()
     if (result.error) {
       if (activeMethod) {
         const restore = await supabase.from('contraception_methods')
@@ -318,7 +462,7 @@ function App() {
           user_id: user.id,
           method_id: activeMethod.id,
           ...values,
-        }).select().single()
+        }).select().eq('user_id', user.id).single()
     if (result.error) setError(`Ereignis konnte nicht gespeichert werden: ${result.error.message}`)
     else {
       setEvents((previous) => existingEvent
@@ -359,6 +503,108 @@ function App() {
     setBusy(false)
   }
 
+  async function createPartnerInvite() {
+    if (!supabase || !user) return
+    setBusy(true)
+    setError('')
+    if (ownerLink?.status === 'active') {
+      setNotice('Es besteht bereits eine aktive Freigabe.')
+      setBusy(false)
+      return
+    }
+    if (ownerLink?.status === 'pending') {
+      const expired = isPartnerInviteExpired(ownerLink.created_at)
+      if (!expired) {
+        setNotice('Dein Einladungslink ist bereit.')
+        setBusy(false)
+        return
+      }
+      const removed = await supabase.from('partner_links').delete()
+        .eq('id', ownerLink.id)
+        .eq('owner_id', user.id)
+        .select()
+      if (removed.error || !removed.data?.length) {
+        setError(`Abgelaufene Einladung konnte nicht ersetzt werden${removed.error ? `: ${removed.error.message}` : '.'}`)
+        setBusy(false)
+        return
+      }
+      setOwnerLink(null)
+    }
+    const result = await supabase.from('partner_links').insert({}).select('*').eq('owner_id', user.id).single()
+    if (result.error) setError(`Einladung konnte nicht erstellt werden: ${result.error.message}`)
+    else {
+      setOwnerLink(result.data)
+      setNotice('Einladungslink erstellt.')
+    }
+    setBusy(false)
+  }
+
+  async function updatePartnerShare(field: 'share_cycle' | 'share_logs' | 'share_contraception', value: boolean) {
+    if (!supabase || !user || !ownerLink || ownerLink.status !== 'active') return
+    setBusy(true)
+    setError('')
+    const updates = field === 'share_cycle' ? { share_cycle: value }
+      : field === 'share_logs' ? { share_logs: value }
+        : { share_contraception: value }
+    const result = await supabase.from('partner_links').update(updates)
+      .eq('id', ownerLink.id)
+      .eq('owner_id', user.id)
+      .select('*')
+      .single()
+    if (result.error) setError(`Freigabe konnte nicht geändert werden: ${result.error.message}`)
+    else {
+      setOwnerLink(result.data)
+      setNotice('Freigabe gespeichert.')
+    }
+    setBusy(false)
+  }
+
+  async function disconnectPartner(link: PartnerLink) {
+    if (!supabase) return
+    setBusy(true)
+    setError('')
+    const result = await supabase.from('partner_links').delete().eq('id', link.id).select()
+    if (result.error || !result.data?.length) {
+      setError(`Verbindung konnte nicht beendet werden${result.error ? `: ${result.error.message}` : '.'}`)
+      setBusy(false)
+      return
+    }
+    if (ownerLink?.id === link.id) setOwnerLink(null)
+    if (incomingLink?.id === link.id) {
+      setIncomingLink(null)
+      setPartnerView(false)
+      setPartnerViewChosen(true)
+    }
+    setNotice('Verbindung beendet.')
+    setMoreSheet(null)
+    await loadUserData(false)
+    setBusy(false)
+  }
+
+  async function acceptPartnerInvite() {
+    if (!supabase || !inviteCode) return
+    setBusy(true)
+    setError('')
+    const result = await supabase.rpc('accept_partner_invite', { p_code: inviteCode })
+    if (result.error) {
+      setError('Einladung konnte nicht angenommen werden. Sie ist möglicherweise ungültig oder abgelaufen.')
+      if (result.error.message.toLowerCase().includes('ungültig oder abgelaufen')) clearInviteCode()
+      setBusy(false)
+      return
+    }
+    clearInviteCode()
+    setNotice('Partnerverbindung hergestellt.')
+    await loadUserData(false)
+    setPartnerViewChosen(false)
+    setTab('Heute')
+    setBusy(false)
+  }
+
+  function rejectPartnerInvite() {
+    clearInviteCode()
+    setNotice('Einladung abgelehnt.')
+  }
+
   async function saveProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!supabase || !user) return
@@ -368,10 +614,11 @@ function App() {
       user_id: user.id,
       email: user.email ?? null,
       full_name: profileDraft.trim() || null,
-    }).select().single()
+      display_name: profileDraft.trim() || null,
+    }).select().eq('user_id', user.id).single()
     if (result.error) setError(`Profil konnte nicht gespeichert werden: ${result.error.message}`)
     else {
-      setProfileName(result.data.full_name ?? '')
+      setProfileName(result.data.display_name ?? result.data.full_name ?? '')
       setNotice('Profil gespeichert.')
       setMoreSheet(null)
     }
@@ -471,17 +718,29 @@ function App() {
       {refreshing && <div className="refresh-indicator"><span className="loader" />Aktualisiere …</div>}
       <main className={`native-content${onboarding ? ' onboarding-content' : ''}`}>
         {!dataLoaded && loading ? <LoadingSkeleton /> : null}
-        {dataLoaded && tab === 'Heute' && (
+        {dataLoaded && incomingLink && (tab === 'Heute' || tab === 'Kalender') && (
+          <div className="partner-view-switch" role="group" aria-label="Ansicht wechseln">
+            <button type="button" className={!viewingPartner ? 'selected' : ''} onClick={() => { setPartnerView(false); setPartnerViewChosen(true); setSelectedDate(null); setPartnerSelectedDate(null) }}>Ich</button>
+            <button type="button" className={viewingPartner ? 'selected' : ''} onClick={() => { setPartnerView(true); setPartnerViewChosen(true); setSelectedDate(null); setPartnerSelectedDate(null) }}>{partnerOwnerName || 'Partner'}</button>
+          </div>
+        )}
+        {viewingPartner && partnerLoading && <div className="partner-loading"><span className="loader" />Geteilte Daten werden geladen …</div>}
+        {dataLoaded && tab === 'Heute' && (!viewingPartner || !partnerLoading) && (
           <TodayScreen
             today={today}
-            periods={periods}
+            periods={screenPeriods}
             stats={stats}
-            method={activeMethod}
-            events={events}
-            name={profileName}
+            method={screenMethod}
+            events={screenEvents}
+            name={viewingPartner ? partnerOwnerName : profileName}
             periodNow={currentPeriod}
-            todayLog={logs.find((log) => log.log_date === today) ?? null}
+            todayLog={screenLogs.find((log) => log.log_date === today) ?? null}
             busy={busy}
+            readOnly={viewingPartner}
+            partnerName={partnerOwnerName}
+            shareCycle={!viewingPartner || Boolean(incomingLink?.share_cycle)}
+            shareLogs={!viewingPartner || Boolean(incomingLink?.share_logs)}
+            shareContraception={!viewingPartner || Boolean(incomingLink?.share_contraception)}
             onPeriod={() => { void savePeriod(today) }}
             onOpenDay={setSelectedDate}
             onSaveEvent={(date, type) => { void saveContraceptionEvent(date, type) }}
@@ -489,19 +748,24 @@ function App() {
             onNavigate={setTab}
           />
         )}
-        {dataLoaded && tab === 'Kalender' && (
+        {dataLoaded && tab === 'Kalender' && (!viewingPartner || !partnerLoading) && (
           <CalendarScreen
             today={today}
-            periods={periods}
+            periods={screenPeriods}
             stats={stats}
-            method={activeMethod}
-            events={events}
+            method={screenMethod}
+            events={screenEvents}
             expectedBleed={expectedBleedWindow}
             fertileWindow={fertileWindow}
             month={month}
             setMonth={setMonth}
-            logs={logs}
-            onSelectDate={setSelectedDate}
+            logs={screenLogs}
+            onSelectDate={viewingPartner ? setPartnerSelectedDate : setSelectedDate}
+            readOnly={viewingPartner}
+            partnerName={partnerOwnerName}
+            shareCycle={!viewingPartner || Boolean(incomingLink?.share_cycle)}
+            shareLogs={!viewingPartner || Boolean(incomingLink?.share_logs)}
+            shareContraception={!viewingPartner || Boolean(incomingLink?.share_contraception)}
           />
         )}
         {dataLoaded && tab === 'Verhütung' && (
@@ -522,9 +786,14 @@ function App() {
             averageCycleLength={stats.averageCycleLength}
             averagePeriodLength={stats.averagePeriodLength}
             userId={user.id}
+            partnerDetail={incomingLink
+              ? `Verbunden mit ${partnerOwnerName || 'Partner'}`
+              : ownerLink?.status === 'active' ? 'Partner verbunden'
+                : ownerLink?.status === 'pending' ? 'Einladung ausstehend' : 'Zyklus mit Partner teilen'}
             onProfile={() => setMoreSheet('profile')}
             onMethod={() => setTab('Verhütung')}
             onInstall={() => setMoreSheet('install')}
+            onPartner={() => setMoreSheet('partner')}
             onLogout={() => setMoreSheet('logout')}
             onDelete={() => setMoreSheet('delete')}
           />
@@ -534,7 +803,7 @@ function App() {
       {!onboarding && (
         <nav className="bottom-nav native-bottom-nav" aria-label="Hauptnavigation">
           {tabs.map(({ name, icon: Icon }) => (
-            <button key={name} type="button" className={`nav-button${tab === name ? ' active' : ''}`} onClick={() => setTab(name)} aria-current={tab === name ? 'page' : undefined}>
+            <button key={name} type="button" className={`nav-button${tab === name ? ' active' : ''}`} onClick={() => { setTab(name); setSelectedDate(null); setPartnerSelectedDate(null) }} aria-current={tab === name ? 'page' : undefined}>
               <span className="nav-icon-wrap"><Icon size={22} strokeWidth={tab === name ? 2.4 : 1.8} />{name === 'Verhütung' && openTodayTask && <i className="nav-task-badge" />}</span>
               <span>{name}</span>
             </button>
@@ -543,7 +812,21 @@ function App() {
       )}
       {visibleMessage && <div className={`native-toast${error ? ' toast-error' : ''}`} role={error ? 'alert' : 'status'}><span>{visibleMessage}</span><button type="button" onClick={() => { setError(''); setNotice('') }} aria-label="Meldung schliessen"><X size={17} /></button></div>}
 
-      {selectedDate && (
+      {partnerSelectedDate && viewingPartner && tab === 'Kalender' && (
+        <PartnerDaySheet
+          date={partnerSelectedDate}
+          period={selectedPartnerPeriod}
+          log={selectedPartnerLog}
+          method={screenMethod}
+          event={selectedPartnerEvent}
+          shareCycle={Boolean(incomingLink?.share_cycle)}
+          shareLogs={Boolean(incomingLink?.share_logs)}
+          shareContraception={Boolean(incomingLink?.share_contraception)}
+          onClose={() => setPartnerSelectedDate(null)}
+        />
+      )}
+
+      {selectedDate && !viewingPartner && (
         <CycleDaySheet
           date={selectedDate}
           today={today}
@@ -581,6 +864,35 @@ function App() {
       <BottomSheet title="Konto & Daten löschen?" open={moreSheet === 'delete'} onClose={() => setMoreSheet(null)} className="confirm-sheet">
         <p>Dein Konto und alle gespeicherten Einträge werden dauerhaft gelöscht. Das kann nicht rückgängig gemacht werden.</p>
         <div className="sheet-actions"><button type="button" className="button button-danger full-width sheet-action" onClick={() => { void deleteAccount() }} disabled={busy}><Trash2 size={17} /> Dauerhaft löschen</button><button type="button" className="button button-secondary full-width sheet-action" onClick={() => setMoreSheet(null)}>Abbrechen</button></div>
+      </BottomSheet>
+      <PartnerSheet
+        open={moreSheet === 'partner'}
+        onClose={() => setMoreSheet(null)}
+        ownerLink={ownerLink}
+        incomingLink={incomingLink}
+        incomingName={partnerOwnerName}
+        busy={busy}
+        onCreateInvite={() => { void createPartnerInvite() }}
+        onUpdateShare={(field, value) => { void updatePartnerShare(field, value) }}
+        onDelete={(link) => { void disconnectPartner(link) }}
+        onFeedback={(message, isError) => isError ? setError(message) : setNotice(message)}
+      />
+      <BottomSheet
+        title={`${invitePreview?.owner_name || 'Dein Partner'} möchte ihren Zyklus mit dir teilen`}
+        eyebrow="PARTNEREINLADUNG"
+        open={Boolean(invitePreview)}
+        onClose={rejectPartnerInvite}
+        className="partner-invite-sheet"
+      >
+        {invitePreview && (
+          <>
+            <p>Gültig bis {new Intl.DateTimeFormat('de-CH', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(invitePreview.expires_at))}</p>
+            <div className="sheet-actions">
+              <button type="button" className="button button-primary full-width sheet-action" onClick={() => { void acceptPartnerInvite() }} disabled={busy}>{busy ? 'Wird angenommen …' : 'Annehmen'}</button>
+              <button type="button" className="button button-secondary full-width sheet-action" onClick={rejectPartnerInvite} disabled={busy}>Ablehnen</button>
+            </div>
+          </>
+        )}
       </BottomSheet>
     </div>
   )

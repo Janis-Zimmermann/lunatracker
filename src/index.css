@@ -465,6 +465,59 @@ input, select, textarea { font-size: 16px !important; }
   padding: 0 16px calc(88px + env(safe-area-inset-bottom));
   animation: native-screen-in .18s ease both;
 }
+.partner-view-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 4px;
+  margin: 0 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+}
+.partner-view-switch button {
+  min-width: 0;
+  min-height: 44px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 10px;
+  color: var(--muted);
+  background: transparent;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.partner-view-switch button.selected { color: var(--rose-dark); background: var(--rose-soft); font-weight: 680; }
+.partner-loading { display: flex; min-height: 150px; align-items: center; justify-content: center; gap: 10px; color: var(--muted); font-size: 13px; }
+.partner-loading .loader { width: 18px; height: 18px; }
+.partner-view-badge { display: inline-flex; min-height: 30px; align-items: center; gap: 6px; padding: 0 10px; margin-bottom: 8px; border-radius: 99px; color: var(--rose-dark); background: var(--rose-soft); font-size: 11px; font-weight: 650; }
+.not-shared-card { display: flex; min-height: 58px; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 15px; margin: 8px 0; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+.not-shared-card span { font-size: 13px; font-weight: 600; }
+.not-shared-card strong { color: var(--muted); font-size: 11px; font-weight: 500; }
+.read-only-log-card { padding: 14px 15px; margin: 8px 0; }
+.read-only-log-card strong { font-size: 13px; }
+.read-only-log-card p { margin: 7px 0 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.native-calendar-day:disabled { opacity: 1; }
+.partner-section { padding: 2px 0 8px; }
+.partner-section + .partner-section { padding-top: 16px; margin-top: 14px; border-top: 1px solid var(--line); }
+.partner-section h3 { margin: 3px 0 8px; font-size: 16px; }
+.partner-description, .partner-footnote { margin: 0 0 13px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.partner-footnote { margin: 9px 0 0; }
+.partner-invite-link { overflow-wrap: anywhere; padding: 11px 12px; border: 1px solid var(--line); border-radius: 12px; color: var(--muted); background: var(--bg); font-size: 11px; }
+.partner-share-actions { display: grid; gap: 8px; margin-top: 10px; }
+.partner-share-actions .button { min-height: 48px; text-decoration: none; }
+.partner-connected { display: flex; align-items: center; gap: 11px; margin-bottom: 14px; }
+.partner-connected > span:last-child { display: grid; gap: 4px; }
+.partner-connected strong { font-size: 14px; }
+.partner-connected small { color: var(--muted); font-size: 11px; }
+.partner-share-options { overflow: hidden; margin: 6px 0 15px; border: 1px solid var(--line); border-radius: 15px; background: var(--surface); }
+.partner-share-row { display: flex; min-height: 54px; align-items: center; justify-content: space-between; gap: 12px; padding: 0 13px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.partner-share-row:last-child { border-bottom: 0; }
+.partner-share-row input { width: 44px; height: 26px; flex: 0 0 auto; accent-color: var(--rose); }
+.partner-end-link { width: 100%; margin-top: 4px; }
+.partner-day-log dl { display: grid; gap: 8px; margin: 0; }
+.partner-day-log dl > div { display: grid; grid-template-columns: minmax(75px, auto) 1fr; gap: 10px; font-size: 12px; }
+.partner-day-log dt { color: var(--muted); }
+.partner-day-log dd { margin: 0; overflow-wrap: anywhere; }
 .native-screen { width: 100%; min-width: 0; }
 .screen-date { margin-bottom: 4px; color: var(--muted); font-size: 12px; text-transform: capitalize; }
 .native-card, .cycle-overview, .today-task-card, .more-profile-card {
@@ -883,4 +936,6 @@ input, select, textarea { font-size: 16px !important; }
   .button-danger { color: #f0adb4; background: #382126; }
   .native-app-shell .today-status-heading .eyebrow { color: #e29aaa; }
   .settings-row.danger .settings-row-copy strong, .settings-row.danger .settings-row-icon { color: #ef9098; }
+  .partner-view-switch, .not-shared-card, .read-only-log-card, .partner-share-options { background: var(--surface); border-color: var(--line); }
+  .partner-invite-link { color: var(--text); background: #252428; border-color: var(--line); }
 }
